@@ -3,11 +3,12 @@ import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import type { ProviderConfig } from "@code-agent/agent-contracts";
 import { ProviderRegistry } from "@code-agent/model-adapters";
-import { TOOL_DEFINITIONS } from "@code-agent/execution-runtime";
+import { FileTools, GitManager, TOOL_DEFINITIONS } from "@code-agent/execution-runtime";
 import { DEFAULT_TESTS, runCompatibilitySuite } from "@code-agent/compatibility-tests";
 import { Database } from "./db.ts";
 import { WorkspaceManager } from "./workspace-manager.ts";
 import { AgentLoop } from "./agent-loop.ts";
+import { HybridRetriever, ProjectIndexer } from "./project-intelligence.ts";
 
 export interface ServerOptions {
   port?: number;
@@ -32,6 +33,8 @@ export class DaemonServer {
   private readonly registry: ProviderRegistry;
   private readonly workspaces = new WorkspaceManager();
   private readonly agents: AgentLoop;
+  private readonly indexer: ProjectIndexer;
+  private readonly retriever: HybridRetriever;
   private readonly startedAt = Date.now();
   readonly token: string;
   private readonly authDisabled: boolean;
@@ -47,6 +50,8 @@ export class DaemonServer {
     this.log = options.log ?? ((m) => console.log(`[daemon] ${m}`));
 
     this.db = new Database(options.dbPath ?? process.env.CODE_AGENT_DB ?? ":memory:");
+    this.indexer = new ProjectIndexer(this.db);
+    this.retriever = new HybridRetriever(this.db);
     this.registry = new ProviderRegistry({
       resolve: async (ref) => this.resolveSecret(ref),
     });
@@ -198,6 +203,117 @@ export class DaemonServer {
       }
       case "workspace.list":
         return this.workspaces.list();
+      case "project.list":
+        return this.db.listProjects().map((p) => ({
+          ...p,
+          meta: this.db.getProjectIndexMeta(p.id),
+        }));
+      case "project.open": {
+        const workspace = await this.workspaces.open(String(params.path));
+        const project = this.db.upsertProject({
+          id: workspace.id,
+          name: typeof params.name === "string" && params.name.trim() ? params.name.trim() : workspace.name,
+          rootPath: workspace.path,
+        });
+        let meta = this.db.getProjectIndexMeta(project.id);
+        if (!meta) {
+          const report = await this.indexer.indexProject(project.id, project.rootPath, false);
+          meta = report.meta;
+        }
+        return { project, workspace, meta };
+      }
+      case "project.get": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        return { project, meta: this.db.getProjectIndexMeta(project.id) };
+      }
+      case "project.update": {
+        const updated = this.db.updateProject(String(params.projectId), {
+          name: typeof params.name === "string" ? params.name : undefined,
+          description: typeof params.description === "string" ? params.description : undefined,
+          instructions: typeof params.instructions === "string" ? params.instructions : undefined,
+          settingsJson: typeof params.settingsJson === "string" ? params.settingsJson : undefined,
+        });
+        if (!updated) throw new Error("Project not found");
+        return updated;
+      }
+      case "project.delete":
+        return { ok: this.db.deleteProject(String(params.projectId)) };
+      case "project.index": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        return this.indexer.indexProject(project.id, project.rootPath, Boolean(params.force));
+      }
+      case "project.knowledge": {
+        const projectId = String(params.projectId);
+        return {
+          meta: this.db.getProjectIndexMeta(projectId),
+          files: this.db.listProjectFiles(projectId),
+          symbols: this.db.listProjectSymbols(projectId, 400),
+          memories: this.db.listMemories(projectId),
+        };
+      }
+      case "project.search":
+        return this.retriever.search(
+          String(params.projectId),
+          String(params.query ?? ""),
+          typeof params.limit === "number" ? params.limit : 12,
+        );
+      case "project.tree": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const ft = new FileTools(project.rootPath);
+        return ft.listFiles({
+          path: typeof params.path === "string" ? params.path : ".",
+          recursive: true,
+          maxDepth: typeof params.maxDepth === "number" ? params.maxDepth : 3,
+        });
+      }
+      case "project.readFile": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const ft = new FileTools(project.rootPath);
+        return ft.readFile({ path: String(params.path) });
+      }
+      case "project.gitStatus": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const gm = new GitManager(project.rootPath);
+        if (!(await gm.isRepo())) return { isRepo: false, branch: null, clean: true, entries: [] };
+        return { isRepo: true, ...(await gm.status()) };
+      }
+      case "project.gitDiff": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const gm = new GitManager(project.rootPath);
+        if (!(await gm.isRepo())) return { diff: "", truncated: false };
+        return gm.diff({
+          staged: Boolean(params.staged),
+          path: typeof params.path === "string" ? params.path : undefined,
+        });
+      }
+      case "memory.list":
+        return this.db.listMemories(
+          String(params.projectId),
+          typeof params.category === "string" ? params.category : undefined,
+        );
+      case "memory.upsert":
+        return this.db.upsertMemory({
+          id: typeof params.id === "string" ? params.id : undefined,
+          projectId: String(params.projectId),
+          category: String(params.category ?? "architecture"),
+          title: String(params.title ?? "Note"),
+          content: String(params.content ?? ""),
+          tags: Array.isArray(params.tags) ? params.tags.map(String) : [],
+        });
+      case "memory.delete":
+        return { ok: this.db.deleteMemory(String(params.id)) };
+      case "memory.search":
+        return this.retriever.search(
+          String(params.projectId),
+          String(params.query ?? ""),
+          typeof params.limit === "number" ? params.limit : 10,
+        );
       case "provider.register": {
         const config = params.config as ProviderConfig;
         if (!config?.id || !config.baseUrl || !config.kind) throw new Error("Invalid provider config");
@@ -241,6 +357,7 @@ export class DaemonServer {
             providerId: String(params.providerId),
             model: String(params.model),
             message: String(params.message),
+            mode: params.mode === "plan" ? "plan" : "build",
             maxSteps: typeof params.maxSteps === "number" ? params.maxSteps : undefined,
           },
           workspace,

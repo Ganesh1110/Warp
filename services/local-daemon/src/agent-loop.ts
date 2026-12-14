@@ -6,6 +6,7 @@ import { createExecutionRuntime, TOOL_DEFINITIONS, type ExecutionRuntime } from 
 import type { ApprovalContext } from "@code-agent/execution-runtime";
 import type { PermissionPolicy } from "@code-agent/permission-engine";
 import type { Database } from "./db.ts";
+import { HybridRetriever } from "./project-intelligence.ts";
 import type { Workspace } from "./workspace-manager.ts";
 
 export type AgentMode = "plan" | "build";
@@ -51,7 +52,26 @@ const MODEL_TOOLS = TOOL_DEFINITIONS.map((t) => ({
   function: { name: t.name, description: t.description, parameters: t.parameters },
 }));
 
-function systemPrompt(workspace: Workspace, mode: AgentMode): string {
+function readInstructionFiles(workspacePath: string): string {
+  try {
+    const parts: string[] = [];
+    const agentsMdPath = join(workspacePath, "AGENTS.md");
+    if (existsSync(agentsMdPath)) {
+      const md = readFileSync(agentsMdPath, "utf8");
+      parts.push(`AGENTS.md:\n${md.length > 6000 ? md.slice(0, 6000) + "..." : md}`);
+    }
+    const claudeMdPath = join(workspacePath, "CLAUDE.md");
+    if (existsSync(claudeMdPath)) {
+      const md = readFileSync(claudeMdPath, "utf8");
+      parts.push(`CLAUDE.md:\n${md.length > 6000 ? md.slice(0, 6000) + "..." : md}`);
+    }
+    return parts.join("\n\n");
+  } catch {
+    return "";
+  }
+}
+
+function systemPrompt(workspace: Workspace, mode: AgentMode, projectContext = ""): string {
   const rules = [
     "You are Code Agent, an autonomous coding assistant operating inside a developer's local workspace.",
     `Workspace root: ${workspace.path}`,
@@ -66,53 +86,31 @@ function systemPrompt(workspace: Workspace, mode: AgentMode): string {
     "- Never invent tool results. Only describe outcomes confirmed by actual tool responses.",
     "- If a task is complete, verify with run_tests or run_build where applicable, then give a concise summary.",
   ].join("\n");
-  const agentsInstructions = () => {
-    try {
-      const agentsMdPath = join(workspace.path, "AGENTS.md");
-      if (existsSync(agentsMdPath)) {
-        const md = readFileSync(agentsMdPath, "utf8");
-        return md.length > 8000 ? md.slice(0, 8000) + "..." : md;
-      }
-      const claudeMdPath = join(workspace.path, "CLAUDE.md");
-      if (existsSync(claudeMdPath)) {
-        const md = readFileSync(claudeMdPath, "utf8");
-        return md.length > 8000 ? md.slice(0, 8000) + "..." : md;
-      }
-    } catch {}
-    return "";
-  };
+
+  const fileInstructions = readInstructionFiles(workspace.path);
+  const sections = [rules];
+  if (fileInstructions) sections.push(fileInstructions);
+  if (projectContext) sections.push(projectContext);
+
   if (mode === "plan") {
-    return [
-      rules,
-      "",
-      "PLAN MODE:",
-      "- Do NOT modify files, run commands, or use destructive tools.",
-      "- Your job is to produce a concrete plan, not to execute it.",
-      "- If you need to inspect the workspace, use list_files, read_file, and search_code.",
-      "- After completing your plan, give a concise summary of what the user should do next.",
-      "",
-    ].join("\n");
+    sections.push(
+      [
+        "PLAN MODE:",
+        "- Do NOT modify files, run commands, or use destructive tools.",
+        "- Your job is to produce a concrete plan, not to execute it.",
+        "- If you need to inspect the workspace, use list_files, read_file, and search_code.",
+        "- After completing your plan, give a concise summary of what the user should do next.",
+      ].join("\n"),
+    );
   } else {
-    const agentsInstructions = agentsInstructions();
-    if (agentsInstructions) {
-      return [
-        rules,
-        "",
-        agentsInstructions,
-        "",
+    sections.push(
+      [
         "BUILD MODE:",
-        "- Use the provided tools to inspect and modify the workspace.",
-        "- Prefer search_code and read_file before editing. Use apply_patch for targeted edits.",
-        "- All file paths are relative to the workspace root.",
-        "- Destructive or privileged actions require user approval and may be denied.",
-        "- When a tool returns status failed, denied, timed_out, or error, you must NOT claim the task succeeded.",
-        "  Read the error, fix your arguments, and retry, or honestly report the failure to the user.",
-        "- Never invent tool results. Only describe outcomes confirmed by actual tool responses.",
-        "- When a task is complete, verify with run_tests or run_build where applicable, then give a concise summary.",
-      ].join("\n");
-    }
-    return rules;
+        "- Inspect relevant files before editing, apply targeted changes, and verify with tests/build when applicable.",
+      ].join("\n"),
+    );
   }
+  return sections.join("\n\n");
 }
 
 export class AgentLoop {
@@ -123,6 +121,8 @@ export class AgentLoop {
   start(input: StartAgentInput, workspace: Workspace): string {
     const provider = this.deps.getProvider(input.providerId);
     if (!provider) throw new Error(`Provider not registered: ${input.providerId}`);
+    const mode: AgentMode = input.mode ?? "build";
+    const { contextText, retrievedSources } = this.buildProjectContext(workspace, input.message);
 
     let sessionId = input.sessionId;
     let session = sessionId ? this.sessions.get(sessionId) : undefined;
@@ -140,7 +140,8 @@ export class AgentLoop {
         workspace,
         providerId: input.providerId,
         model: input.model,
-        messages: [{ role: "system", content: systemPrompt(workspace) }, ...history],
+        mode,
+        messages: [{ role: "system", content: systemPrompt(workspace, mode, contextText) }, ...history],
       });
     }
 
@@ -157,10 +158,12 @@ export class AgentLoop {
         workspace,
         providerId: input.providerId,
         model: input.model,
-        messages: [{ role: "system", content: systemPrompt(workspace) }],
+        mode,
+        messages: [{ role: "system", content: systemPrompt(workspace, mode, contextText) }],
       });
     }
 
+    session.mode = mode;
     session.status = "running";
     session.abort = new AbortController();
     this.deps.db.updateSessionStatus(session.id, "running");
@@ -169,8 +172,46 @@ export class AgentLoop {
     this.deps.db.appendMessage({ sessionId: session.id, role: "user", content: input.message });
 
     this.deps.emit({ event: "agent.started", sessionId: session.id });
+    if (retrievedSources.length > 0) {
+      this.deps.emit({
+        event: "agent.thought",
+        sessionId: session.id,
+        text: `Retrieved project context: ${retrievedSources.join(", ")}`,
+      });
+    }
     void this.run(session, input.maxSteps ?? 25);
     return session.id;
+  }
+
+  private buildProjectContext(workspace: Workspace, query: string): { contextText: string; retrievedSources: string[] } {
+    const project = this.deps.db.getProjectByPath(workspace.path);
+    if (!project) return { contextText: "", retrievedSources: [] };
+
+    const parts: string[] = [];
+    const retrievedSources: string[] = [];
+
+    if (project.instructions?.trim()) {
+      parts.push(`Project Custom Instructions:\n${project.instructions.trim()}`);
+      retrievedSources.push("project-instructions");
+    }
+
+    const meta = this.deps.db.getProjectIndexMeta(project.id);
+    if (meta?.summary) {
+      parts.push(`Project Architecture Summary:\n${meta.summary}`);
+      retrievedSources.push("architecture-summary");
+    }
+
+    const retriever = new HybridRetriever(this.deps.db);
+    const hits = retriever.search(project.id, query, 6);
+    if (hits.length > 0) {
+      const formatted = hits
+        .map((h) => `[${h.source}${h.category ? `/${h.category}` : ""}] ${h.title}\n${h.snippet}`)
+        .join("\n---\n");
+      parts.push(`Retrieved Project Knowledge & Memory:\n${formatted}`);
+      for (const h of hits) retrievedSources.push(h.title);
+    }
+
+    return { contextText: parts.join("\n\n"), retrievedSources };
   }
 
   private createSessionState(input: Omit<SessionState, "status" | "abort" | "runtime" | "pendingApprovals">): SessionState {
@@ -369,6 +410,24 @@ export class AgentLoop {
   private finish(session: SessionState, status: SessionState["status"], summary: string): void {
     session.status = status;
     this.deps.db.updateSessionStatus(session.id, status);
+    if (status === "completed") {
+      try {
+        const project = this.deps.db.getProjectByPath(session.workspace.path);
+        if (project && summary.trim()) {
+          const userPrompt = session.messages.find((m) => m.role === "user")?.content ?? "Session task";
+          this.deps.db.upsertMemory({
+            projectId: project.id,
+            category: "session",
+            title: userPrompt.slice(0, 80),
+            content: summary.slice(0, 1500),
+            tags: ["auto-session", session.mode],
+            sourceSessionId: session.id,
+          });
+        }
+      } catch {
+        // Non-fatal memory persistence error
+      }
+    }
     if (status === "failed") {
       this.deps.emit({ event: "agent.error", sessionId: session.id, message: summary });
     } else if (status !== "cancelled") {

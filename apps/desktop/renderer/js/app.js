@@ -21,6 +21,7 @@
       chat: Icons.chat(17),
       sessions: Icons.sessions(17),
       explorer: Icons.folder(17),
+      git: Icons.code(17),
       search: Icons.search(17),
       approvals: Icons.shield(17),
     };
@@ -61,10 +62,21 @@
     $("terminalResizeHandle").classList.toggle("hidden", state.terminalCollapsed);
     $("railTerminalBtn").classList.toggle("active", !state.terminalCollapsed);
 
+    const projectsPane = $("projectsPane");
     const agentPane = $("agentPane");
     const editorPane = $("editorPane");
-    agentPane.classList.toggle("hidden", state.viewMode === "editor");
-    editorPane.classList.toggle("hidden", state.viewMode === "agent");
+    const controlPane = $("controlPane");
+    const changesPane = $("changesPane");
+    const knowledgePane = $("knowledgePane");
+    const modelsPane = $("modelsPane");
+
+    projectsPane.classList.toggle("hidden", state.viewMode !== "projects");
+    agentPane.classList.toggle("hidden", state.viewMode !== "agent" && state.viewMode !== "split");
+    editorPane.classList.toggle("hidden", state.viewMode !== "editor" && state.viewMode !== "split");
+    controlPane.classList.toggle("hidden", state.viewMode !== "control");
+    changesPane.classList.toggle("hidden", state.viewMode !== "changes");
+    knowledgePane.classList.toggle("hidden", state.viewMode !== "knowledge");
+    modelsPane.classList.toggle("hidden", state.viewMode !== "models");
 
     document.querySelectorAll("[data-view-mode]").forEach((btn) => {
       const active = btn.dataset.viewMode === state.viewMode;
@@ -387,6 +399,25 @@
                 )
                 .join("")
         }
+        <div class="section-label" style="margin-top:8px;">Project Files (${state.projectTree.length})</div>
+        ${
+          state.projectTree.length === 0
+            ? `<div class="list-item-sub" style="padding:4px 8px;">Open a project to browse files</div>`
+            : state.projectTree
+                .filter((e) => e.type === "file")
+                .slice(0, 80)
+                .map(
+                  (e) => `
+              <div class="list-item" data-project-file="${escapeHtml(e.path)}">
+                ${Icons.file(14)}
+                <div class="list-item-main">
+                  <div class="list-item-title mono">${escapeHtml(e.path)}</div>
+                </div>
+              </div>
+            `,
+                )
+                .join("")
+        }
         <div class="section-label" style="margin-top:8px;">Referenced Files (${refs.length})</div>
         ${
           refs.length === 0
@@ -413,8 +444,88 @@
           renderEditor();
         });
       });
+      body.querySelectorAll("[data-project-file]").forEach((el) => {
+        el.addEventListener("click", () => openProjectFileInEditor(el.dataset.projectFile));
+      });
       body.querySelectorAll("[data-attach-file]").forEach((el) => {
         el.addEventListener("click", () => attachFileToComposer(el.dataset.attachFile));
+      });
+      return;
+    }
+
+    if (sec === "git") {
+      titleEl.textContent = "Git Source Control";
+      const gs = state.gitStatus;
+      if (!state.activeProject) {
+        body.innerHTML = `<div class="list-item-sub" style="padding:8px;">Open a project to inspect Git status.</div>`;
+        return;
+      }
+      if (!gs || !gs.isRepo) {
+        body.innerHTML = `
+          <div class="list-item-sub" style="padding:8px;">Not a Git repository (or status not loaded).</div>
+          <button type="button" class="btn-secondary-sm" id="sbGitRefreshBtn" style="width:100%;">Refresh Git Status</button>
+        `;
+        $("sbGitRefreshBtn")?.addEventListener("click", refreshProjectContext);
+        return;
+      }
+      body.innerHTML = `
+        <div class="info-card" style="margin-bottom:8px;">
+          <div class="info-row">
+            <span class="k">Branch</span>
+            <span class="v mono">${escapeHtml(gs.branch || "HEAD")}</span>
+          </div>
+          <div class="info-row">
+            <span class="k">Status</span>
+            <span class="status-badge ${gs.clean ? "completed" : "awaiting_approval"}">${gs.clean ? "Clean" : `${gs.entries.length} changed`}</span>
+          </div>
+        </div>
+        <button type="button" class="btn-secondary-sm" id="sbGitRefreshBtn" style="width:100%; margin-bottom:8px;">Refresh Git Status</button>
+        <div class="section-label">Changed Files (${gs.entries.length})</div>
+        ${
+          gs.entries.length === 0
+            ? `<div class="list-item-sub" style="padding:4px 8px;">Working tree clean</div>`
+            : gs.entries
+                .map(
+                  (e) => `
+              <div class="list-item" data-git-diff-path="${escapeHtml(e.path)}">
+                <span class="status-badge pending">${escapeHtml(e.status)}</span>
+                <div class="list-item-main">
+                  <div class="list-item-title mono">${escapeHtml(e.path)}</div>
+                </div>
+              </div>
+            `,
+                )
+                .join("")
+        }
+      `;
+      $("sbGitRefreshBtn")?.addEventListener("click", refreshProjectContext);
+      body.querySelectorAll("[data-git-diff-path]").forEach((el) => {
+        el.addEventListener("click", async () => {
+          try {
+            const res = await rpc.call("project.gitDiff", { projectId: state.activeProject.id, path: el.dataset.gitDiffPath });
+            if (res && res.diff) {
+              const lines = res.diff.split("\n");
+              const chg = {
+                id: `git-${Date.now()}`,
+                path: el.dataset.gitDiffPath,
+                tool: "git_diff",
+                kind: "diff",
+                diffText: res.diff,
+                added: lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length,
+                removed: lines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length,
+                ts: Date.now(),
+                reviewed: false,
+              };
+              state.codeChanges.push(chg);
+              state.activeChangeId = chg.id;
+              setViewMode("changes");
+            } else {
+              toast("No unstaged diff for this file", "info");
+            }
+          } catch (err) {
+            toast(`Git diff failed: ${err.message}`, "error");
+          }
+        });
       });
       return;
     }
@@ -1042,6 +1153,7 @@
         renderChatStream();
         renderRightPanel();
         if (state.sidebarSection === "explorer") renderSidebar();
+        if (state.viewMode === "control") renderControlCenter();
         break;
       }
 
@@ -1051,6 +1163,10 @@
           toolItem.status = ev.status === "completed" ? "completed" : ev.status === "cancelled" ? "cancelled" : "failed";
           toolItem.durationMs = ev.durationMs;
           toolItem.result = ev.result;
+        }
+        // Record real code changes from apply_patch, write_file, or git_diff
+        if (ev.status === "completed") {
+          recordCodeChangeFromTool(ev, toolItem);
         }
         // If read_file succeeded and returned content, make it available in Editor
         if (ev.tool === "read_file" && ev.status === "completed" && ev.result && typeof ev.result.content === "string") {
@@ -1072,6 +1188,8 @@
         renderChatStream();
         renderRightPanel();
         if (state.sidebarSection === "explorer") renderSidebar();
+        if (state.viewMode === "control") renderControlCenter();
+        if (state.viewMode === "changes") renderChangesReview();
         break;
       }
 
@@ -1148,16 +1266,27 @@
 
   // ── Daemon Actions ────────────────────────────────────────────────────────
   async function syncInitialDaemonData() {
+    if (state.connectionStatus !== "connected") {
+      return false;
+    }
     try {
-      const [status, providers, sessions] = await Promise.all([
+      const [status, providers, sessions, projects] = await Promise.all([
         rpc.call("status"),
         rpc.call("provider.list"),
         rpc.call("session.list"),
+        rpc.call("project.list").catch(() => []),
       ]);
 
       state.workspaces = status.workspaces || [];
+      state.projects = Array.isArray(projects) ? projects : [];
       if (!state.activeWorkspaceId && state.workspaces.length > 0) {
         state.activeWorkspaceId = state.workspaces[0].id;
+      }
+      if (!state.activeProject && state.projects.length > 0) {
+        const match = state.projects.find((p) => p.id === state.activeWorkspaceId) || state.projects[0];
+        if (match) {
+          await openWorkspaceByPath(match.rootPath, true);
+        }
       }
       state.providers = providers || [];
       state.sessions = sessions || [];
@@ -1188,8 +1317,15 @@
       renderRightPanel();
       renderComposerContext();
       renderSettingsProviders();
+      if (state.viewMode === "projects") renderProjectsHome();
+      if (state.viewMode === "knowledge") renderKnowledgeExplorer();
+      if (state.viewMode === "models") renderModelIntelligence();
+      return true;
     } catch (err) {
-      toast(`Sync failed: ${err.message}`, "error");
+      if (state.connectionStatus === "connected") {
+        toast(`Sync failed: ${err.message}`, "error");
+      }
+      return false;
     }
   }
 
@@ -1204,10 +1340,39 @@
     }
   }
 
-  async function openWorkspaceByPath(path) {
+  async function openProjectFileInEditor(filePath) {
+    if (!state.activeProject) return;
+    try {
+      const res = await rpc.call("project.readFile", { projectId: state.activeProject.id, path: filePath });
+      if (res && typeof res.content === "string") {
+        openInEditor(filePath, res.content, filePath.split(".").pop() || "txt");
+      }
+    } catch (err) {
+      toast(`Failed to read file: ${err.message}`, "error");
+    }
+  }
+
+  async function refreshProjectContext() {
+    if (!state.activeProject) return;
+    const pid = state.activeProject.id;
+    const [knowledge, treeRes, gitRes] = await Promise.all([
+      rpc.call("project.knowledge", { projectId: pid }).catch(() => null),
+      rpc.call("project.tree", { projectId: pid, maxDepth: 3 }).catch(() => null),
+      rpc.call("project.gitStatus", { projectId: pid }).catch(() => null),
+    ]);
+    if (knowledge) state.projectKnowledge = knowledge;
+    if (treeRes && Array.isArray(treeRes.entries)) state.projectTree = treeRes.entries;
+    if (gitRes) state.gitStatus = gitRes;
+    renderSidebar();
+    if (state.viewMode === "knowledge") renderKnowledgeExplorer();
+  }
+
+  async function openWorkspaceByPath(path, silent = false) {
     if (!path) return;
     try {
-      const ws = await rpc.call("workspace.open", { path });
+      const res = await rpc.call("project.open", { path });
+      const ws = res.workspace || res;
+      if (res.project) state.activeProject = res.project;
       if (!state.workspaces.some((w) => w.id === ws.id)) {
         state.workspaces.push(ws);
       }
@@ -1218,13 +1383,17 @@
       state.recentWorkspaces = recent;
       storage.set("recentWorkspaces", recent);
 
-      toast(`Opened workspace: ${ws.name}`, "ok");
+      state.projects = await rpc.call("project.list").catch(() => state.projects);
+      await refreshProjectContext();
+
+      if (!silent) toast(`Opened project: ${ws.name}`, "ok");
       renderChrome();
       renderSidebar();
       renderRightPanel();
       renderComposerContext();
+      if (state.viewMode === "projects") renderProjectsHome();
     } catch (err) {
-      toast(`Failed to open workspace: ${err.message}`, "error");
+      if (!silent) toast(`Failed to open project: ${err.message}`, "error");
     }
   }
 
@@ -1401,9 +1570,14 @@
     { id: "toggle-sidebar", label: "Toggle Left Sidebar", kbd: "Cmd/Ctrl+B", run: () => toggleSidebar() },
     { id: "toggle-right", label: "Toggle Activity & Context Panel", kbd: "", run: () => toggleRightPanel() },
     { id: "toggle-terminal", label: "Toggle Integrated Terminal", kbd: "Cmd/Ctrl+`", run: () => toggleTerminal() },
+    { id: "view-projects", label: "Open Projects Home", kbd: "", run: () => setViewMode("projects") },
     { id: "view-agent", label: "Switch to Agent View", kbd: "", run: () => setViewMode("agent") },
     { id: "view-split", label: "Switch to Split View (Agent + Editor)", kbd: "", run: () => setViewMode("split") },
     { id: "view-editor", label: "Switch to Editor View", kbd: "", run: () => setViewMode("editor") },
+    { id: "view-control", label: "Open Agent Control Center", kbd: "", run: () => setViewMode("control") },
+    { id: "view-changes", label: "Open Code Changes Review", kbd: "", run: () => setViewMode("changes") },
+    { id: "view-knowledge", label: "Open Project Knowledge & Memory", kbd: "", run: () => setViewMode("knowledge") },
+    { id: "view-models", label: "Open Model Intelligence Panel", kbd: "", run: () => setViewMode("models") },
     { id: "toggle-theme", label: "Toggle Dark / Light Theme", kbd: "", run: () => applyTheme(state.theme === "dark" ? "light" : "dark") },
     { id: "open-settings", label: "Daemon & Provider Settings", kbd: "Cmd/Ctrl+,", run: openSettingsModal },
     { id: "clear-term", label: "Clear Active Terminal", kbd: "", run: () => clearActiveTerminal() },
@@ -1465,7 +1639,663 @@
   function setViewMode(mode) {
     state.viewMode = mode;
     applyLayoutState();
-    if (mode !== "agent") renderEditor();
+    if (mode === "projects") renderProjectsHome();
+    if (mode === "editor" || mode === "split") renderEditor();
+    if (mode === "control") renderControlCenter();
+    if (mode === "changes") renderChangesReview();
+    if (mode === "knowledge") renderKnowledgeExplorer();
+    if (mode === "models") renderModelIntelligence();
+  }
+
+  // ── 0. Projects Home ──────────────────────────────────────────────────────
+  function renderProjectsHome() {
+    const body = $("projectsBody");
+    if (!body) return;
+    $("projectsCountMeta").textContent = `${state.projects.length} project${state.projects.length === 1 ? "" : "s"}`;
+
+    if (state.projects.length === 0) {
+      body.innerHTML = `
+        <div class="empty-hero">
+          <div class="empty-hero-icon">${Icons.folder(20)}</div>
+          <h2>Projects Home</h2>
+          <p>Open a local software project or Git repository to build persistent codebase knowledge, project memory, and autonomous agent sessions.</p>
+          <button type="button" class="btn-primary-sm" id="projectsEmptyOpenBtn">Open Local Project</button>
+        </div>
+      `;
+      $("projectsEmptyOpenBtn")?.addEventListener("click", pickAndOpenWorkspace);
+      return;
+    }
+
+    body.innerHTML = `
+      <div class="kpi-grid">
+        ${state.projects
+          .map((p) => {
+            const isActive = state.activeProject && state.activeProject.id === p.id;
+            const langs = p.meta?.languages?.slice(0, 3).join(", ") || "Not indexed";
+            const files = p.meta?.fileCount ?? 0;
+            const syms = p.meta?.symbolCount ?? 0;
+            return `
+              <div class="panel-card" style="${isActive ? "border-color: var(--accent-primary);" : ""}">
+                <div class="panel-card-header">
+                  <span class="truncate">${escapeHtml(p.name)}</span>
+                  <span class="status-badge ${isActive ? "running" : "pending"}">${isActive ? "Active" : "Project"}</span>
+                </div>
+                <div class="panel-card-body">
+                  <div class="list-item-sub mono truncate" title="${escapeHtml(p.rootPath)}">${escapeHtml(p.rootPath)}</div>
+                  <div class="info-row"><span class="k">Stack</span><span class="v">${escapeHtml(langs)}</span></div>
+                  <div class="info-row"><span class="k">Index</span><span class="v mono">${files} files · ${syms} symbols</span></div>
+                  <div style="display:flex; gap:6px; margin-top:4px;">
+                    <button type="button" class="${isActive ? "btn-secondary-sm" : "btn-primary-sm"}" data-open-proj="${escapeHtml(p.rootPath)}" style="flex:1; height:26px;">
+                      ${isActive ? "Active" : "Open"}
+                    </button>
+                    <button type="button" class="btn-secondary-sm" data-del-proj="${escapeHtml(p.id)}" style="height:26px; padding:0 8px;">Remove</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+
+    body.querySelectorAll("[data-open-proj]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await openWorkspaceByPath(btn.dataset.openProj);
+        setViewMode("agent");
+      });
+    });
+
+    body.querySelectorAll("[data-del-proj]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await rpc.call("project.delete", { projectId: btn.dataset.delProj });
+          state.projects = state.projects.filter((p) => p.id !== btn.dataset.delProj);
+          if (state.activeProject?.id === btn.dataset.delProj) state.activeProject = null;
+          renderProjectsHome();
+          toast("Project removed from index", "warn");
+        } catch (err) {
+          toast(`Failed to remove project: ${err.message}`, "error");
+        }
+      });
+    });
+  }
+
+  // ── 0b. Project Knowledge & Memory Explorer ───────────────────────────────
+  function renderKnowledgeExplorer() {
+    const body = $("knowledgeBody");
+    if (!body) return;
+    if (!state.activeProject) {
+      $("knowledgeMeta").textContent = "No active project";
+      body.innerHTML = `
+        <div class="empty-hero">
+          <div class="empty-hero-icon">${Icons.folder(20)}</div>
+          <h2>No Active Project</h2>
+          <p>Open a project first to inspect its architecture summary, indexed symbols, and persistent layered memory.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const k = state.projectKnowledge || { meta: null, files: [], symbols: [], memories: [] };
+    const meta = k.meta;
+    $("knowledgeMeta").textContent = meta
+      ? `${meta.fileCount} files · ${meta.symbolCount} symbols`
+      : "Not indexed";
+
+    body.innerHTML = `
+      <div class="panel-card">
+        <div class="panel-card-header">
+          <span>Architecture &amp; Stack Summary</span>
+          <span class="pill-meta">${meta ? `Indexed ${CA.formatRelative(meta.indexedAt)}` : "Pending"}</span>
+        </div>
+        <div class="panel-card-body">
+          <div style="font-size:12px;">${escapeHtml(meta?.summary || "Run Incremental Re-index to analyze this project.")}</div>
+          <div class="info-row"><span class="k">Languages</span><span class="v">${escapeHtml((meta?.languages || []).join(", ") || "—")}</span></div>
+          <div class="info-row"><span class="k">Frameworks</span><span class="v">${escapeHtml((meta?.frameworks || []).join(", ") || "—")}</span></div>
+          <div class="info-row"><span class="k">Entry Points</span><span class="v mono">${escapeHtml((meta?.entryPoints || []).join(", ") || "—")}</span></div>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-card-header">
+          <span>Hybrid Knowledge Search (BM25)</span>
+        </div>
+        <div class="panel-card-body">
+          <div style="display:flex; gap:8px;">
+            <input type="text" class="input-sm" id="knowledgeSearchInput" placeholder="Search codebase symbols, chunks, and project memory..." />
+            <button type="button" class="btn-primary-sm" id="knowledgeSearchBtn">Search</button>
+          </div>
+          <div id="knowledgeSearchResults"></div>
+        </div>
+      </div>
+
+      <div class="control-grid">
+        <div class="panel-card">
+          <div class="panel-card-header">
+            <span>Persistent Project Memory (${(k.memories || []).length})</span>
+          </div>
+          <div class="panel-card-body">
+            <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:8px;">
+              <div style="display:flex; gap:6px;">
+                <select class="select-compact" id="memCategorySelect" style="height:28px;">
+                  <option value="architecture">Architecture</option>
+                  <option value="convention">Convention</option>
+                  <option value="decision">Decision</option>
+                  <option value="limitation">Limitation</option>
+                  <option value="lesson">Lesson</option>
+                  <option value="session">Session</option>
+                </select>
+                <input type="text" class="input-sm" id="memTitleInput" placeholder="Memory title..." />
+              </div>
+              <textarea class="input-sm" id="memContentInput" rows="2" placeholder="Store a convention, architectural decision, or lesson..." style="height:auto; padding:6px 8px;"></textarea>
+              <button type="button" class="btn-primary-sm" id="memSaveBtn">Save Memory</button>
+            </div>
+            ${
+              (k.memories || []).length === 0
+                ? `<div class="list-item-sub">No memories stored for this project yet.</div>`
+                : k.memories
+                    .map(
+                      (m) => `
+                  <div class="info-card" style="padding:8px 10px;">
+                    <div class="info-row">
+                      <span class="status-badge running">${escapeHtml(m.category)}</span>
+                      <button type="button" class="msg-action-btn" data-del-mem="${escapeHtml(m.id)}">Delete</button>
+                    </div>
+                    <div style="font-weight:var(--fw-semibold); font-size:12px;">${escapeHtml(m.title)}</div>
+                    <div style="font-size:12px; color:var(--text-secondary); white-space:pre-wrap;">${escapeHtml(m.content)}</div>
+                  </div>
+                `,
+                    )
+                    .join("")
+            }
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-header">
+            <span>Project Custom Instructions</span>
+          </div>
+          <div class="panel-card-body">
+            <textarea class="input-sm" id="projInstructionsInput" rows="5" placeholder="Custom instructions for this project (applied alongside AGENTS.md / CLAUDE.md)..." style="height:auto; padding:6px 8px;">${escapeHtml(state.activeProject.instructions || "")}</textarea>
+            <button type="button" class="btn-secondary-sm" id="projSaveInstrBtn">Save Project Instructions</button>
+            <div class="section-label" style="margin-top:8px;">Top Indexed Symbols (${(k.symbols || []).length})</div>
+            <div style="max-height:220px; overflow-y:auto;">
+              ${(k.symbols || [])
+                .slice(0, 60)
+                .map(
+                  (s) => `
+                <div class="list-item" data-sym-file="${escapeHtml(s.filePath)}">
+                  <span class="status-badge pending">${escapeHtml(s.kind)}</span>
+                  <div class="list-item-main">
+                    <div class="list-item-title mono">${escapeHtml(s.name)}</div>
+                    <div class="list-item-sub mono">${escapeHtml(s.filePath)}:${s.line}</div>
+                  </div>
+                </div>
+              `,
+                )
+                .join("")}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const runSearch = async () => {
+      const q = $("knowledgeSearchInput").value.trim();
+      if (!q) return;
+      try {
+        const hits = await rpc.call("project.search", { projectId: state.activeProject.id, query: q, limit: 10 });
+        $("knowledgeSearchResults").innerHTML =
+          !hits || hits.length === 0
+            ? `<div class="list-item-sub" style="padding:6px 0;">No matching code or memory found.</div>`
+            : hits
+                .map(
+                  (h) => `
+              <div class="info-card" style="padding:8px 10px; margin-top:6px;">
+                <div class="info-row">
+                  <span class="status-badge ${h.source === "memory" ? "running" : "completed"}">${escapeHtml(h.source)}${h.category ? `/${escapeHtml(h.category)}` : ""}</span>
+                  <span class="k mono">score ${h.score.toFixed(2)}</span>
+                </div>
+                <div class="mono" style="font-size:12px; font-weight:var(--fw-semibold);">${escapeHtml(h.title)}</div>
+                <pre class="tool-pre" style="max-height:100px;">${escapeHtml(h.snippet)}</pre>
+              </div>
+            `,
+                )
+                .join("");
+      } catch (err) {
+        toast(`Search failed: ${err.message}`, "error");
+      }
+    };
+
+    $("knowledgeSearchBtn").addEventListener("click", runSearch);
+    $("knowledgeSearchInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") runSearch();
+    });
+
+    $("memSaveBtn").addEventListener("click", async () => {
+      const title = $("memTitleInput").value.trim();
+      const content = $("memContentInput").value.trim();
+      const category = $("memCategorySelect").value;
+      if (!title || !content) return;
+      try {
+        await rpc.call("memory.upsert", { projectId: state.activeProject.id, category, title, content });
+        await refreshProjectContext();
+        toast("Project memory saved", "ok");
+      } catch (err) {
+        toast(`Save memory failed: ${err.message}`, "error");
+      }
+    });
+
+    body.querySelectorAll("[data-del-mem]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await rpc.call("memory.delete", { id: btn.dataset.delMem });
+          await refreshProjectContext();
+          toast("Memory deleted", "warn");
+        } catch (err) {
+          toast(`Delete failed: ${err.message}`, "error");
+        }
+      });
+    });
+
+    $("projSaveInstrBtn").addEventListener("click", async () => {
+      const instructions = $("projInstructionsInput").value;
+      try {
+        const updated = await rpc.call("project.update", { projectId: state.activeProject.id, instructions });
+        state.activeProject = updated;
+        toast("Project instructions saved", "ok");
+      } catch (err) {
+        toast(`Save failed: ${err.message}`, "error");
+      }
+    });
+
+    body.querySelectorAll("[data-sym-file]").forEach((el) => {
+      el.addEventListener("click", () => openProjectFileInEditor(el.dataset.symFile));
+    });
+  }
+
+  // ── 1. Agent Control Center ───────────────────────────────────────────────
+  function renderControlCenter() {
+    const body = $("controlBody");
+    if (!body) return;
+    const tools = [...state.toolCalls.values()];
+    const running = tools.filter((t) => t.status === "running").length;
+    const completed = tools.filter((t) => t.status === "completed").length;
+    const failed = tools.filter((t) => t.status === "failed" || t.status === "denied").length;
+    const thoughts = state.timeline.filter((t) => t.kind === "thought");
+    const errors = state.timeline.filter((t) => t.kind === "error");
+
+    $("controlSessionMeta").textContent = state.activeSessionId
+      ? `Session ${state.activeSessionId.slice(0, 8)} · ${state.agentMode.toUpperCase()}`
+      : "No active session";
+
+    body.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Execution State</span>
+          <span class="kpi-value">${escapeHtml(state.taskStatus.replace("_", " "))}</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Tool Calls</span>
+          <span class="kpi-value">${tools.length} <span style="font-size:12px;color:var(--text-muted);">(${running} running)</span></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Completed / Failed</span>
+          <span class="kpi-value">${completed} / <span style="color:var(--status-error);">${failed}</span></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Pending Approvals</span>
+          <span class="kpi-value" style="color:${state.pendingApprovals.length ? "var(--status-warn)" : "inherit"};">${state.pendingApprovals.length}</span>
+        </div>
+      </div>
+
+      <div class="control-grid">
+        <div class="panel-card">
+          <div class="panel-card-header">
+            <span>Tool Execution Ledger (${tools.length})</span>
+            <span class="pill-meta">${state.agentMode.toUpperCase()} mode</span>
+          </div>
+          <div class="panel-card-body">
+            ${
+              tools.length === 0
+                ? `<div class="list-item-sub">No tool calls recorded in this session yet.</div>`
+                : tools
+                    .slice()
+                    .reverse()
+                    .map(
+                      (t) => `
+                  <div class="info-card" style="padding:8px 10px;">
+                    <div class="info-row">
+                      <span class="v mono">${escapeHtml(t.tool)}</span>
+                      <span class="status-badge ${escapeHtml(t.status)}">${escapeHtml(t.status)}</span>
+                    </div>
+                    <div class="list-item-sub mono truncate">${escapeHtml(JSON.stringify(t.arguments || {}))}</div>
+                    ${t.durationMs !== undefined ? `<div class="list-item-sub">${CA.formatDuration(t.durationMs)}</div>` : ""}
+                  </div>
+                `,
+                    )
+                    .join("")
+            }
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:var(--sp-4);">
+          <div class="panel-card">
+            <div class="panel-card-header">
+              <span>Approval Queue (${state.pendingApprovals.length})</span>
+            </div>
+            <div class="panel-card-body">
+              ${
+                state.pendingApprovals.length === 0
+                  ? `<div class="list-item-sub">No pending approvals.</div>`
+                  : state.pendingApprovals
+                      .map(
+                        (a, idx) => `
+                    <div class="info-card" style="padding:8px 10px;">
+                      <div style="font-size:12px;">${escapeHtml(a.reason)}</div>
+                      <div style="display:flex; gap:6px; margin-top:4px;">
+                        <button type="button" class="btn-primary-sm" data-cc-approve="${idx}" style="flex:1; height:24px;">Approve</button>
+                        <button type="button" class="btn-secondary-sm" data-cc-reject="${idx}" style="flex:1; height:24px;">Reject</button>
+                      </div>
+                    </div>
+                  `,
+                      )
+                      .join("")
+              }
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-card-header">
+              <span>Plans, Thoughts &amp; Errors</span>
+            </div>
+            <div class="panel-card-body">
+              ${
+                thoughts.length === 0 && errors.length === 0
+                  ? `<div class="list-item-sub">No plans or errors emitted yet.</div>`
+                  : [...thoughts, ...errors]
+                      .slice(-8)
+                      .map(
+                        (m) => `
+                    <div class="info-card" style="padding:8px 10px;">
+                      <div class="info-row">
+                        <span class="status-badge ${m.kind === "error" ? "failed" : "running"}">${escapeHtml(m.kind)}</span>
+                        <span class="k">${CA.formatTime(m.ts)}</span>
+                      </div>
+                      <div style="font-size:12px; white-space:pre-wrap;">${escapeHtml(m.text)}</div>
+                    </div>
+                  `,
+                      )
+                      .join("")
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    body.querySelectorAll("[data-cc-approve]").forEach((b) =>
+      b.addEventListener("click", () => resolveApproval(Number(b.dataset.ccApprove), true)),
+    );
+    body.querySelectorAll("[data-cc-reject]").forEach((b) =>
+      b.addEventListener("click", () => resolveApproval(Number(b.dataset.ccReject), false)),
+    );
+  }
+
+  // ── 2. Code Changes Review ────────────────────────────────────────────────
+  function recordCodeChangeFromTool(ev, toolItem) {
+    const args = toolItem?.arguments || {};
+    if (ev.tool === "apply_patch" && args.path) {
+      const before = String(args.oldString || "");
+      const after = String(args.newString || "");
+      const delLines = before ? before.split("\n").map((l) => `- ${l}`) : [];
+      const addLines = after ? after.split("\n").map((l) => `+ ${l}`) : [];
+      const diffText = [`--- a/${args.path}`, `+++ b/${args.path}`, "@@ patch @@", ...delLines, ...addLines].join("\n");
+      const change = {
+        id: `chg-${ev.callId}`,
+        path: args.path,
+        tool: ev.tool,
+        kind: "patch",
+        diffText,
+        added: addLines.length,
+        removed: delLines.length,
+        ts: Date.now(),
+        reviewed: false,
+      };
+      state.codeChanges.push(change);
+      state.activeChangeId = change.id;
+    } else if (ev.tool === "write_file" && args.path) {
+      const content = String(args.content || "");
+      const addLines = content ? content.split("\n").map((l) => `+ ${l}`) : [];
+      const diffText = [`--- /dev/null`, `+++ b/${args.path}`, "@@ write_file @@", ...addLines].join("\n");
+      const change = {
+        id: `chg-${ev.callId}`,
+        path: args.path,
+        tool: ev.tool,
+        kind: "write",
+        diffText,
+        added: addLines.length,
+        removed: 0,
+        ts: Date.now(),
+        reviewed: false,
+      };
+      state.codeChanges.push(change);
+      state.activeChangeId = change.id;
+    } else if (ev.tool === "git_diff" && ev.result && typeof ev.result.diff === "string" && ev.result.diff.trim()) {
+      const lines = ev.result.diff.split("\n");
+      const added = lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length;
+      const removed = lines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length;
+      const change = {
+        id: `chg-${ev.callId}`,
+        path: args.path || "workspace (git diff)",
+        tool: ev.tool,
+        kind: "diff",
+        diffText: ev.result.diff,
+        added,
+        removed,
+        ts: Date.now(),
+        reviewed: false,
+      };
+      state.codeChanges.push(change);
+      state.activeChangeId = change.id;
+    }
+  }
+
+  function renderChangesReview() {
+    const body = $("changesBody");
+    if (!body) return;
+    $("changesCountMeta").textContent = `${state.codeChanges.length} modification${state.codeChanges.length === 1 ? "" : "s"}`;
+
+    if (state.codeChanges.length === 0) {
+      body.innerHTML = `
+        <div class="empty-hero">
+          <div class="empty-hero-icon">${Icons.code(20)}</div>
+          <h2>No Code Changes Yet</h2>
+          <p>File writes, patches (<code>apply_patch</code>), and <code>git_diff</code> outputs from the agent will appear here for line-by-line review.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const active = state.codeChanges.find((c) => c.id === state.activeChangeId) || state.codeChanges[state.codeChanges.length - 1];
+    state.activeChangeId = active.id;
+
+    const diffLinesHtml = active.diffText
+      .split("\n")
+      .map((line) => {
+        const cls = line.startsWith("+") && !line.startsWith("+++")
+          ? "add"
+          : line.startsWith("-") && !line.startsWith("---")
+            ? "del"
+            : line.startsWith("@@")
+              ? "hunk"
+              : "";
+        return `<div class="diff-line ${cls}">${escapeHtml(line)}</div>`;
+      })
+      .join("");
+
+    body.innerHTML = `
+      <div class="changes-list">
+        ${state.codeChanges
+          .slice()
+          .reverse()
+          .map(
+            (c) => `
+          <div class="list-item ${c.id === active.id ? "active" : ""}" data-change-id="${escapeHtml(c.id)}">
+            ${Icons.file(14)}
+            <div class="list-item-main">
+              <div class="list-item-title mono">${escapeHtml(c.path)}</div>
+              <div class="list-item-sub">
+                <span class="diff-stat-add">+${c.added}</span>
+                <span class="diff-stat-del">-${c.removed}</span>
+                · ${c.reviewed ? "Reviewed" : c.tool}
+              </div>
+            </div>
+          </div>
+        `,
+          )
+          .join("")}
+      </div>
+      <div class="changes-diff-view">
+        <div class="editor-breadcrumbs">
+          <span class="mono truncate">${escapeHtml(active.path)} (${escapeHtml(active.tool)})</span>
+          <span class="status-badge ${active.reviewed ? "completed" : "pending"}">${active.reviewed ? "Reviewed" : "Unreviewed"}</span>
+        </div>
+        <div class="diff-scroll">${diffLinesHtml}</div>
+      </div>
+    `;
+
+    body.querySelectorAll("[data-change-id]").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.activeChangeId = el.dataset.changeId;
+        renderChangesReview();
+      });
+    });
+  }
+
+  // ── 3. Model Intelligence Panel ───────────────────────────────────────────
+  function isLocalProviderKind(kind) {
+    return ["ollama", "lmstudio", "llamacpp", "vllm"].includes(String(kind || "").toLowerCase());
+  }
+
+  function renderModelIntelligence() {
+    const body = $("modelsBody");
+    if (!body) return;
+
+    const rows = [];
+    for (const p of state.providers) {
+      const health = state.providerHealth[p.id];
+      const models = state.modelsByProvider[p.id] || [];
+      if (models.length > 0) {
+        for (const m of models) {
+          rows.push({ provider: p, model: m, health });
+        }
+      } else {
+        rows.push({
+          provider: p,
+          model: { id: p.model || "—", label: p.model || "Default", contextLength: p.contextLength, supportsTools: undefined },
+          health,
+        });
+      }
+    }
+
+    if (rows.length === 0) {
+      body.innerHTML = `
+        <div class="empty-hero">
+          <div class="empty-hero-icon">${Icons.cpu(20)}</div>
+          <h2>No Providers Registered</h2>
+          <p>Connect to the local daemon and register Ollama, InfoSpica, or OpenAI-compatible providers to compare models here.</p>
+        </div>
+      `;
+      return;
+    }
+
+    body.innerHTML = `
+      <div class="model-table-wrap">
+        <table class="model-table">
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>Type</th>
+              <th>Model</th>
+              <th>Health</th>
+              <th>Context</th>
+              <th>Tools</th>
+              <th>Compat</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows
+              .map(({ provider: p, model: m, health }) => {
+                const key = `${p.id}::${m.id}`;
+                const isActive = state.activeProviderId === p.id && state.activeModelId === m.id;
+                const local = isLocalProviderKind(p.kind);
+                const ok = health ? health.ok : false;
+                const ctx = m.contextLength || p.contextLength;
+                const compat = state.compatReports[key];
+                const compatRunning = state.compatRunningKey === key;
+                return `
+                  <tr class="${isActive ? "active-row" : ""}">
+                    <td><strong>${escapeHtml(p.label || p.id)}</strong><div class="list-item-sub mono">${escapeHtml(p.kind)}</div></td>
+                    <td><span class="status-badge ${local ? "completed" : "running"}">${local ? "Local" : "Hosted"}</span></td>
+                    <td class="mono">${escapeHtml(m.id)}</td>
+                    <td><span class="status-badge ${ok ? "completed" : "failed"}">${ok ? "Online" : "Offline"}</span></td>
+                    <td class="mono">${ctx ? `${ctx.toLocaleString()}` : "—"}</td>
+                    <td>${m.supportsTools === true ? "Yes" : m.supportsTools === false ? "No" : "—"}</td>
+                    <td class="mono">${compat ? `${compat.score}% (${escapeHtml(compat.level)})` : "—"}</td>
+                    <td>
+                      <div style="display:flex; gap:6px;">
+                        <button type="button" class="${isActive ? "btn-secondary-sm" : "btn-primary-sm"}" data-use-model="${escapeHtml(key)}" style="height:24px; padding:0 8px; font-size:11px;">
+                          ${isActive ? "Active" : "Use"}
+                        </button>
+                        <button type="button" class="btn-secondary-sm" data-run-compat="${escapeHtml(key)}" ${compatRunning ? "disabled" : ""} style="height:24px; padding:0 8px; font-size:11px;">
+                          ${compatRunning ? "Testing…" : "Compat"}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              })
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    body.querySelectorAll("[data-use-model]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [pid, mid] = btn.dataset.useModel.split("::");
+        state.activeProviderId = pid;
+        state.activeModelId = mid;
+        storage.set("activeProviderId", pid);
+        storage.set("activeModelId", mid);
+        renderModelSelect();
+        renderChrome();
+        renderRightPanel();
+        renderModelIntelligence();
+        toast(`Switched model to ${mid}`, "ok");
+      });
+    });
+
+    body.querySelectorAll("[data-run-compat]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const key = btn.dataset.runCompat;
+        const [providerId, model] = key.split("::");
+        state.compatRunningKey = key;
+        renderModelIntelligence();
+        try {
+          const report = await rpc.call("compat.run", { providerId, model });
+          state.compatReports[key] = report;
+          toast(`Compat: ${model} scored ${report.score}% (${report.level})`, "ok");
+        } catch (err) {
+          toast(`Compat failed: ${err.message}`, "error");
+        } finally {
+          state.compatRunningKey = null;
+          renderModelIntelligence();
+        }
+      });
+    });
   }
 
   function clearActiveTerminal() {
@@ -1491,8 +2321,45 @@
     $("openWorkspaceBtn").addEventListener("click", pickAndOpenWorkspace);
     $("statusWorkspaceItem").addEventListener("click", pickAndOpenWorkspace);
 
-    $("topbarModelBtn").addEventListener("click", openSettingsModal);
-    $("statusModelItem").addEventListener("click", openSettingsModal);
+    $("topbarModelBtn").addEventListener("click", () => setViewMode("models"));
+    $("statusModelItem").addEventListener("click", () => setViewMode("models"));
+    $("projectsOpenFolderBtn").addEventListener("click", pickAndOpenWorkspace);
+    $("knowledgeReindexBtn").addEventListener("click", async () => {
+      if (!state.activeProject) return;
+      try {
+        const report = await rpc.call("project.index", { projectId: state.activeProject.id, force: false });
+        await refreshProjectContext();
+        toast(`Indexed ${report.meta.fileCount} files (+${report.added} added, ${report.updated} updated)`, "ok");
+      } catch (err) {
+        toast(`Index failed: ${err.message}`, "error");
+      }
+    });
+    $("controlCancelBtn").addEventListener("click", stopTask);
+    $("changesCopyDiffBtn").addEventListener("click", () => {
+      const chg = state.codeChanges.find((c) => c.id === state.activeChangeId);
+      if (chg) copyText(chg.diffText);
+    });
+    $("changesMarkReviewedBtn").addEventListener("click", () => {
+      const chg = state.codeChanges.find((c) => c.id === state.activeChangeId);
+      if (chg) {
+        chg.reviewed = !chg.reviewed;
+        renderChangesReview();
+      }
+    });
+    $("modelsRefreshBtn").addEventListener("click", async () => {
+      if (state.connectionStatus !== "connected") {
+        try {
+          await rpc.connect(state.daemonUrl, state.daemonToken);
+        } catch (err) {
+          toast(`Not connected to daemon: ${err.message}`, "error");
+          openSettingsModal();
+          return;
+        }
+      }
+      const ok = await syncInitialDaemonData();
+      renderModelIntelligence();
+      if (ok) toast("Refreshed provider health & models", "ok");
+    });
     $("topbarConnBtn").addEventListener("click", openSettingsModal);
     $("statusConnItem").addEventListener("click", openSettingsModal);
     $("settingsBtn").addEventListener("click", openSettingsModal);
@@ -1663,6 +2530,11 @@
       if (status === "connected") {
         syncInitialDaemonData();
       }
+    });
+
+    rpc.onAuthError(() => {
+      toast("Daemon rejected connection: enter your auth token in Settings", "warn", 4500);
+      openSettingsModal();
     });
 
     rpc.onEvent(handleDaemonEvent);

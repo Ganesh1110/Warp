@@ -142,3 +142,76 @@ CREATE TABLE IF NOT EXISTS project_memory (
   updated_at INTEGER NOT NULL,
   UNIQUE (workspace_id, key)
 );
+
+CREATE TABLE IF NOT EXISTS project_configs (
+  project_id TEXT PRIMARY KEY,
+  description TEXT,
+  instructions TEXT,
+  settings_json TEXT,
+  last_opened_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS project_index_meta (
+  project_id TEXT PRIMARY KEY,
+  summary TEXT,
+  languages_json TEXT,
+  frameworks_json TEXT,
+  package_managers_json TEXT,
+  entry_points_json TEXT,
+  file_count INTEGER NOT NULL DEFAULT 0,
+  symbol_count INTEGER NOT NULL DEFAULT 0,
+  indexed_at INTEGER NOT NULL,
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS project_files (
+  project_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  language TEXT,
+  size INTEGER NOT NULL DEFAULT 0,
+  mtime_ms INTEGER NOT NULL DEFAULT 0,
+  hash TEXT,
+  summary TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, path),
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS project_symbols (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  signature TEXT,
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_project_symbols_proj ON project_symbols(project_id, name);
+
+CREATE TABLE IF NOT EXISTS project_chunks (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_project_chunks_proj ON project_chunks(project_id, file_path);
+
+CREATE TABLE IF NOT EXISTS project_memories (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  tags TEXT,
+  source_session_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_project_memories_proj ON project_memories(project_id, category, updated_at);

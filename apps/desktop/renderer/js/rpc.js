@@ -11,6 +11,7 @@
       this.pending = new Map();
       this.listeners = new Set();
       this.statusListeners = new Set();
+      this.authErrorListeners = new Set();
       this.status = "disconnected"; // disconnected | connecting | connected
       this.url = "";
       this.token = "";
@@ -26,6 +27,11 @@
     onStatus(fn) {
       this.statusListeners.add(fn);
       return () => this.statusListeners.delete(fn);
+    }
+
+    onAuthError(fn) {
+      this.authErrorListeners.add(fn);
+      return () => this.authErrorListeners.delete(fn);
     }
 
     setStatus(status) {
@@ -81,13 +87,23 @@
           }
         };
 
-        ws.onclose = () => {
+        ws.onclose = (ev) => {
           this.ws = null;
-          this.rejectAllPending(new Error("Daemon connection closed"));
+          this.rejectAllPending(new Error(ev.code === 4001 ? "Unauthorized: invalid or missing daemon token" : "Daemon connection closed"));
           this.setStatus("disconnected");
+          if (ev.code === 4001) {
+            this.manualClose = true;
+            for (const fn of this.authErrorListeners) {
+              try {
+                fn();
+              } catch (err) {
+                console.error("Auth error listener error:", err);
+              }
+            }
+          }
           if (!settled) {
             settled = true;
-            reject(new Error(`Connection closed (${url})`));
+            reject(new Error(ev.code === 4001 ? "Unauthorized: invalid or missing daemon token" : `Connection closed (${url})`));
           } else if (!this.manualClose) {
             this.scheduleReconnect();
           }

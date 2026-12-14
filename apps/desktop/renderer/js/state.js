@@ -18,7 +18,12 @@
     sidebarSection: "chat", // chat | sessions | explorer | search | approvals
     viewMode: "agent", // agent | editor | split
 
-    // Workspace
+    // Workspace & Projects
+    projects: [],
+    activeProject: null,
+    projectKnowledge: null, // { meta, files, symbols, memories }
+    projectTree: [], // entries from project.tree
+    gitStatus: null, // { isRepo, branch, clean, entries }
     workspaces: [],
     recentWorkspaces: CA.storage.get("recentWorkspaces", []),
     activeWorkspaceId: CA.storage.get("activeWorkspaceId", null),
@@ -44,8 +49,14 @@
     // Context & Files
     referencedFiles: new Set(),
     modifiedFiles: new Set(),
+    codeChanges: [], // [{ id, path, tool, kind: 'patch'|'write'|'diff', before, after, diffText, added, removed, ts, reviewed }]
     openFiles: [], // [{ path, name, content, lang }]
     activeFilePath: null,
+    activeChangeId: null,
+
+    // Model Intelligence
+    compatReports: {}, // `${providerId}::${modelId}` -> report
+    compatRunningKey: null,
 
     // Approvals
     pendingApprovals: [], // [{ sessionId, callId, reason, tool, arguments, receivedAt }]

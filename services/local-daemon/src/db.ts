@@ -169,7 +169,350 @@ export class Database {
       .run(randomUUID(), input.providerId, input.model, input.score, input.level, input.report, this.now());
   }
 
+  // ── Projects & Config ───────────────────────────────────────────────────
+  upsertProject(input: { id: string; name: string; rootPath: string; description?: string; instructions?: string; settingsJson?: string }): ProjectRecord {
+    const ts = this.now();
+    const existing = this.getProjectByPath(input.rootPath);
+    const id = existing ? existing.id : input.id;
+    this.db
+      .prepare(
+        `INSERT INTO projects (id, name, root_path, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(root_path) DO UPDATE SET name=excluded.name`,
+      )
+      .run(id, input.name, input.rootPath, ts);
+    this.db
+      .prepare(
+        `INSERT INTO project_configs (project_id, description, instructions, settings_json, last_opened_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           description=COALESCE(excluded.description, project_configs.description),
+           instructions=COALESCE(excluded.instructions, project_configs.instructions),
+           settings_json=COALESCE(excluded.settings_json, project_configs.settings_json),
+           last_opened_at=excluded.last_opened_at,
+           updated_at=excluded.updated_at`,
+      )
+      .run(id, input.description ?? null, input.instructions ?? null, input.settingsJson ?? null, ts, ts);
+    return this.getProject(id) as ProjectRecord;
+  }
+
+  getProject(id: string): ProjectRecord | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT p.id, p.name, p.root_path, p.created_at, c.description, c.instructions, c.settings_json, c.last_opened_at, c.updated_at
+         FROM projects p LEFT JOIN project_configs c ON p.id = c.project_id WHERE p.id = ?`,
+      )
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapProjectRow(row) : undefined;
+  }
+
+  getProjectByPath(rootPath: string): ProjectRecord | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT p.id, p.name, p.root_path, p.created_at, c.description, c.instructions, c.settings_json, c.last_opened_at, c.updated_at
+         FROM projects p LEFT JOIN project_configs c ON p.id = c.project_id WHERE p.root_path = ?`,
+      )
+      .get(rootPath) as Record<string, unknown> | undefined;
+    return row ? this.mapProjectRow(row) : undefined;
+  }
+
+  listProjects(): ProjectRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT p.id, p.name, p.root_path, p.created_at, c.description, c.instructions, c.settings_json, c.last_opened_at, c.updated_at
+         FROM projects p LEFT JOIN project_configs c ON p.id = c.project_id
+         ORDER BY COALESCE(c.last_opened_at, p.created_at) DESC`,
+      )
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.mapProjectRow(r));
+  }
+
+  updateProject(id: string, patch: { name?: string; description?: string; instructions?: string; settingsJson?: string }): ProjectRecord | undefined {
+    const ts = this.now();
+    if (patch.name !== undefined) {
+      this.db.prepare(`UPDATE projects SET name = ? WHERE id = ?`).run(patch.name, id);
+    }
+    this.db
+      .prepare(
+        `INSERT INTO project_configs (project_id, description, instructions, settings_json, last_opened_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           description=COALESCE(excluded.description, project_configs.description),
+           instructions=COALESCE(excluded.instructions, project_configs.instructions),
+           settings_json=COALESCE(excluded.settings_json, project_configs.settings_json),
+           updated_at=excluded.updated_at`,
+      )
+      .run(id, patch.description ?? null, patch.instructions ?? null, patch.settingsJson ?? null, ts, ts);
+    return this.getProject(id);
+  }
+
+  deleteProject(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM projects WHERE id = ?`).run(id);
+    return res.changes > 0;
+  }
+
+  private mapProjectRow(r: Record<string, unknown>): ProjectRecord {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      rootPath: String(r.root_path),
+      description: r.description ? String(r.description) : undefined,
+      instructions: r.instructions ? String(r.instructions) : undefined,
+      settingsJson: r.settings_json ? String(r.settings_json) : undefined,
+      createdAt: Number(r.created_at),
+      lastOpenedAt: r.last_opened_at ? Number(r.last_opened_at) : undefined,
+      updatedAt: r.updated_at ? Number(r.updated_at) : undefined,
+    };
+  }
+
+  // ── Project Index & Codebase Knowledge ──────────────────────────────────
+  upsertProjectIndexMeta(meta: ProjectIndexMetaRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_index_meta (project_id, summary, languages_json, frameworks_json, package_managers_json, entry_points_json, file_count, symbol_count, indexed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           summary=excluded.summary, languages_json=excluded.languages_json, frameworks_json=excluded.frameworks_json,
+           package_managers_json=excluded.package_managers_json, entry_points_json=excluded.entry_points_json,
+           file_count=excluded.file_count, symbol_count=excluded.symbol_count, indexed_at=excluded.indexed_at`,
+      )
+      .run(
+        meta.projectId,
+        meta.summary,
+        JSON.stringify(meta.languages),
+        JSON.stringify(meta.frameworks),
+        JSON.stringify(meta.packageManagers),
+        JSON.stringify(meta.entryPoints),
+        meta.fileCount,
+        meta.symbolCount,
+        meta.indexedAt,
+      );
+  }
+
+  getProjectIndexMeta(projectId: string): ProjectIndexMetaRecord | undefined {
+    const r = this.db.prepare(`SELECT * FROM project_index_meta WHERE project_id = ?`).get(projectId) as Record<string, unknown> | undefined;
+    if (!r) return undefined;
+    return {
+      projectId: String(r.project_id),
+      summary: String(r.summary ?? ""),
+      languages: JSON.parse(String(r.languages_json ?? "[]")),
+      frameworks: JSON.parse(String(r.frameworks_json ?? "[]")),
+      packageManagers: JSON.parse(String(r.package_managers_json ?? "[]")),
+      entryPoints: JSON.parse(String(r.entry_points_json ?? "[]")),
+      fileCount: Number(r.file_count ?? 0),
+      symbolCount: Number(r.symbol_count ?? 0),
+      indexedAt: Number(r.indexed_at ?? 0),
+    };
+  }
+
+  listProjectFiles(projectId: string): ProjectFileRecord[] {
+    const rows = this.db.prepare(`SELECT * FROM project_files WHERE project_id = ? ORDER BY path ASC`).all(projectId) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      projectId: String(r.project_id),
+      path: String(r.path),
+      language: r.language ? String(r.language) : undefined,
+      size: Number(r.size),
+      mtimeMs: Number(r.mtime_ms),
+      hash: r.hash ? String(r.hash) : undefined,
+      summary: r.summary ? String(r.summary) : undefined,
+      updatedAt: Number(r.updated_at),
+    }));
+  }
+
+  upsertProjectFile(file: ProjectFileRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_files (project_id, path, language, size, mtime_ms, hash, summary, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, path) DO UPDATE SET
+           language=excluded.language, size=excluded.size, mtime_ms=excluded.mtime_ms,
+           hash=excluded.hash, summary=excluded.summary, updated_at=excluded.updated_at`,
+      )
+      .run(file.projectId, file.path, file.language ?? null, file.size, file.mtimeMs, file.hash ?? null, file.summary ?? null, file.updatedAt);
+  }
+
+  deleteProjectFile(projectId: string, filePath: string): void {
+    this.db.prepare(`DELETE FROM project_files WHERE project_id = ? AND path = ?`).run(projectId, filePath);
+    this.db.prepare(`DELETE FROM project_symbols WHERE project_id = ? AND file_path = ?`).run(projectId, filePath);
+    this.db.prepare(`DELETE FROM project_chunks WHERE project_id = ? AND file_path = ?`).run(projectId, filePath);
+  }
+
+  replaceFileSymbolsAndChunks(
+    projectId: string,
+    filePath: string,
+    symbols: { name: string; kind: string; line: number; signature?: string }[],
+    chunks: { startLine: number; endLine: number; content: string }[],
+  ): void {
+    this.db.prepare(`DELETE FROM project_symbols WHERE project_id = ? AND file_path = ?`).run(projectId, filePath);
+    this.db.prepare(`DELETE FROM project_chunks WHERE project_id = ? AND file_path = ?`).run(projectId, filePath);
+    const insSym = this.db.prepare(
+      `INSERT INTO project_symbols (id, project_id, file_path, name, kind, line, signature) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const s of symbols) {
+      insSym.run(randomUUID(), projectId, filePath, s.name, s.kind, s.line, s.signature ?? null);
+    }
+    const insChunk = this.db.prepare(
+      `INSERT INTO project_chunks (id, project_id, file_path, start_line, end_line, content) VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const c of chunks) {
+      insChunk.run(randomUUID(), projectId, filePath, c.startLine, c.endLine, c.content);
+    }
+  }
+
+  listProjectSymbols(projectId: string, limit = 500): ProjectSymbolRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM project_symbols WHERE project_id = ? ORDER BY file_path ASC, line ASC LIMIT ?`)
+      .all(projectId, limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      filePath: String(r.file_path),
+      name: String(r.name),
+      kind: String(r.kind),
+      line: Number(r.line),
+      signature: r.signature ? String(r.signature) : undefined,
+    }));
+  }
+
+  listProjectChunks(projectId: string): ProjectChunkRecord[] {
+    const rows = this.db.prepare(`SELECT * FROM project_chunks WHERE project_id = ?`).all(projectId) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      filePath: String(r.file_path),
+      startLine: Number(r.start_line),
+      endLine: Number(r.end_line),
+      content: String(r.content),
+    }));
+  }
+
+  // ── Layered Project & Session Memory ────────────────────────────────────
+  upsertMemory(input: {
+    id?: string;
+    projectId: string;
+    category: string;
+    title: string;
+    content: string;
+    tags?: string[];
+    sourceSessionId?: string;
+  }): ProjectMemoryRecord {
+    const id = input.id || randomUUID();
+    const ts = this.now();
+    const tagsStr = input.tags ? JSON.stringify(input.tags) : "[]";
+    this.db
+      .prepare(
+        `INSERT INTO project_memories (id, project_id, category, title, content, tags, source_session_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           category=excluded.category, title=excluded.title, content=excluded.content,
+           tags=excluded.tags, updated_at=excluded.updated_at`,
+      )
+      .run(id, input.projectId, input.category, input.title, input.content, tagsStr, input.sourceSessionId ?? null, ts, ts);
+    return this.getMemory(id) as ProjectMemoryRecord;
+  }
+
+  getMemory(id: string): ProjectMemoryRecord | undefined {
+    const r = this.db.prepare(`SELECT * FROM project_memories WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapMemoryRow(r) : undefined;
+  }
+
+  listMemories(projectId: string, category?: string): ProjectMemoryRecord[] {
+    const rows = category
+      ? (this.db
+          .prepare(`SELECT * FROM project_memories WHERE project_id = ? AND category = ? ORDER BY updated_at DESC`)
+          .all(projectId, category) as Record<string, unknown>[])
+      : (this.db
+          .prepare(`SELECT * FROM project_memories WHERE project_id = ? ORDER BY updated_at DESC`)
+          .all(projectId) as Record<string, unknown>[]);
+    return rows.map((r) => this.mapMemoryRow(r));
+  }
+
+  deleteMemory(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM project_memories WHERE id = ?`).run(id);
+    return res.changes > 0;
+  }
+
+  private mapMemoryRow(r: Record<string, unknown>): ProjectMemoryRecord {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      category: String(r.category),
+      title: String(r.title),
+      content: String(r.content),
+      tags: r.tags ? JSON.parse(String(r.tags)) : [],
+      sourceSessionId: r.source_session_id ? String(r.source_session_id) : undefined,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
   close(): void {
     this.db.close();
   }
+}
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  rootPath: string;
+  description?: string;
+  instructions?: string;
+  settingsJson?: string;
+  createdAt: number;
+  lastOpenedAt?: number;
+  updatedAt?: number;
+}
+
+export interface ProjectIndexMetaRecord {
+  projectId: string;
+  summary: string;
+  languages: string[];
+  frameworks: string[];
+  packageManagers: string[];
+  entryPoints: string[];
+  fileCount: number;
+  symbolCount: number;
+  indexedAt: number;
+}
+
+export interface ProjectFileRecord {
+  projectId: string;
+  path: string;
+  language?: string;
+  size: number;
+  mtimeMs: number;
+  hash?: string;
+  summary?: string;
+  updatedAt: number;
+}
+
+export interface ProjectSymbolRecord {
+  id: string;
+  projectId: string;
+  filePath: string;
+  name: string;
+  kind: string;
+  line: number;
+  signature?: string;
+}
+
+export interface ProjectChunkRecord {
+  id: string;
+  projectId: string;
+  filePath: string;
+  startLine: number;
+  endLine: number;
+  content: string;
+}
+
+export interface ProjectMemoryRecord {
+  id: string;
+  projectId: string;
+  category: string;
+  title: string;
+  content: string;
+  tags: string[];
+  sourceSessionId?: string;
+  createdAt: number;
+  updatedAt: number;
 }

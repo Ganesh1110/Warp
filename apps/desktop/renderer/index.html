@@ -28,9 +28,14 @@
 
         <div class="topbar-center">
           <div class="segmented" role="tablist" aria-label="Workspace View Mode">
+            <button type="button" class="segmented-btn" data-view-mode="projects" role="tab" aria-selected="false">Projects</button>
             <button type="button" class="segmented-btn active" data-view-mode="agent" role="tab" aria-selected="true">Agent</button>
             <button type="button" class="segmented-btn" data-view-mode="split" role="tab" aria-selected="false">Split</button>
             <button type="button" class="segmented-btn" data-view-mode="editor" role="tab" aria-selected="false">Editor</button>
+            <button type="button" class="segmented-btn" data-view-mode="control" role="tab" aria-selected="false">Control</button>
+            <button type="button" class="segmented-btn" data-view-mode="changes" role="tab" aria-selected="false">Changes</button>
+            <button type="button" class="segmented-btn" data-view-mode="knowledge" role="tab" aria-selected="false">Knowledge</button>
+            <button type="button" class="segmented-btn" data-view-mode="models" role="tab" aria-selected="false">Models</button>
           </div>
 
           <button class="pill-btn" id="topbarModelBtn" title="Configure Model & Provider">
@@ -65,6 +70,7 @@
             <button type="button" class="rail-btn active" data-rail="chat" title="Agent Chat"></button>
             <button type="button" class="rail-btn" data-rail="sessions" title="Agent Sessions"></button>
             <button type="button" class="rail-btn" data-rail="explorer" title="Workspace Explorer"></button>
+            <button type="button" class="rail-btn" data-rail="git" title="Git Source Control"></button>
             <button type="button" class="rail-btn" data-rail="search" title="Search Session"></button>
             <button type="button" class="rail-btn" data-rail="approvals" title="Security & Approvals">
               <span class="rail-badge hidden" id="railApprovalBadge">0</span>
@@ -159,6 +165,77 @@
                 </div>
               </div>
               <div class="editor-content" id="editorContent"></div>
+            </section>
+
+            <!-- Agent Control Center Pane -->
+            <section class="feature-pane hidden" id="controlPane" aria-label="Agent Control Center">
+              <div class="pane-subheader">
+                <div class="pane-subheader-left">
+                  <span style="font-weight: var(--fw-semibold);">Agent Control Center</span>
+                  <span class="pill-meta" id="controlSessionMeta">Execution, Plans &amp; Approvals</span>
+                </div>
+                <div class="pane-subheader-right">
+                  <button type="button" class="btn-secondary-sm" id="controlCancelBtn" style="height:24px; padding:0 8px; font-size:11px;">Cancel Task</button>
+                </div>
+              </div>
+              <div class="feature-scroll" id="controlBody"></div>
+            </section>
+
+            <!-- Code Changes Review Pane -->
+            <section class="feature-pane hidden" id="changesPane" aria-label="Code Changes Review">
+              <div class="pane-subheader">
+                <div class="pane-subheader-left">
+                  <span style="font-weight: var(--fw-semibold);">Code Changes Review</span>
+                  <span class="pill-meta" id="changesCountMeta">0 modifications</span>
+                </div>
+                <div class="pane-subheader-right">
+                  <button type="button" class="btn-secondary-sm" id="changesCopyDiffBtn" style="height:24px; padding:0 8px; font-size:11px;">Copy Diff</button>
+                  <button type="button" class="btn-primary-sm" id="changesMarkReviewedBtn" style="height:24px; padding:0 8px; font-size:11px;">Mark Reviewed</button>
+                </div>
+              </div>
+              <div class="changes-layout" id="changesBody"></div>
+            </section>
+
+            <!-- Projects Home Pane -->
+            <section class="feature-pane hidden" id="projectsPane" aria-label="Projects Home">
+              <div class="pane-subheader">
+                <div class="pane-subheader-left">
+                  <span style="font-weight: var(--fw-semibold);">Projects Home</span>
+                  <span class="pill-meta" id="projectsCountMeta">0 projects</span>
+                </div>
+                <div class="pane-subheader-right">
+                  <button type="button" class="btn-primary-sm" id="projectsOpenFolderBtn" style="height:24px; padding:0 10px; font-size:11px;">Open Local Project</button>
+                </div>
+              </div>
+              <div class="feature-scroll" id="projectsBody"></div>
+            </section>
+
+            <!-- Knowledge & Memory Explorer Pane -->
+            <section class="feature-pane hidden" id="knowledgePane" aria-label="Project Knowledge and Memory">
+              <div class="pane-subheader">
+                <div class="pane-subheader-left">
+                  <span style="font-weight: var(--fw-semibold);">Project Knowledge &amp; Memory</span>
+                  <span class="pill-meta" id="knowledgeMeta">Not indexed</span>
+                </div>
+                <div class="pane-subheader-right">
+                  <button type="button" class="btn-secondary-sm" id="knowledgeReindexBtn" style="height:24px; padding:0 10px; font-size:11px;">Incremental Re-index</button>
+                </div>
+              </div>
+              <div class="feature-scroll" id="knowledgeBody"></div>
+            </section>
+
+            <!-- Model Intelligence Panel -->
+            <section class="feature-pane hidden" id="modelsPane" aria-label="Model Intelligence Panel">
+              <div class="pane-subheader">
+                <div class="pane-subheader-left">
+                  <span style="font-weight: var(--fw-semibold);">Model Intelligence Panel</span>
+                  <span class="pill-meta">Local &amp; Hosted Providers</span>
+                </div>
+                <div class="pane-subheader-right">
+                  <button type="button" class="btn-secondary-sm" id="modelsRefreshBtn" style="height:24px; padding:0 8px; font-size:11px;">Refresh Health &amp; Models</button>
+                </div>
+              </div>
+              <div class="feature-scroll" id="modelsBody"></div>
             </section>
           </div>
 
