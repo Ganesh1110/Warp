@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { AgentStep, type ChatMessage, type DaemonEvent, type ModelProvider, type ModelToolCall, type ToolCall, type ToolName } from "@code-agent/agent-contracts";
 import { createExecutionRuntime, TOOL_DEFINITIONS, type ExecutionRuntime } from "@code-agent/execution-runtime";
 import type { ApprovalContext } from "@code-agent/execution-runtime";
-import type { PermissionPolicy } from "@code-agent/permission-engine";
+import { extractApprovalPrefix, type PermissionPolicy } from "@code-agent/permission-engine";
+import { verifyWebPage } from "./browser-tool.ts";
 import { compactMessages } from "./compaction.ts";
 import { discoverCustomizations, formatCustomizationsPrompt, type CustomizationBundle } from "./customizations.ts";
 import type { Database } from "./db.ts";
@@ -50,6 +51,7 @@ export interface StartAgentInput {
 interface PendingApproval {
   resolve: (approved: boolean) => void;
   timer: NodeJS.Timeout;
+  prefix?: string | null;
 }
 
 interface SessionState {
@@ -65,6 +67,7 @@ interface SessionState {
   abort: AbortController;
   runtime: ExecutionRuntime;
   pendingApprovals: Map<string, PendingApproval>;
+  alwaysAllowPrefixes: Set<string>;
   checkpointCreated?: boolean;
 }
 
@@ -229,6 +232,22 @@ const MANAGE_SUBAGENTS_TOOL_DEF = {
   },
 };
 
+const BROWSER_VERIFY_TOOL_DEF = {
+  type: "function",
+  function: {
+    name: "browser_verify",
+    description: "Verify a local dev server URL (http://localhost or 127.0.0.1), returning HTTP status, title, console errors, and text snippet.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        timeoutMs: { type: "integer" },
+      },
+      required: ["url"],
+    },
+  },
+};
+
 const MODEL_TOOLS = [
   ...TOOL_DEFINITIONS.map((t) => ({
     type: "function",
@@ -243,6 +262,7 @@ const MODEL_TOOLS = [
   CALL_MCP_TOOL_DEF,
   INVOKE_SUBAGENT_TOOL_DEF,
   MANAGE_SUBAGENTS_TOOL_DEF,
+  BROWSER_VERIFY_TOOL_DEF,
 ];
 
 const PLAN_MODE_TOOL_NAMES = new Set([
@@ -258,6 +278,7 @@ const PLAN_MODE_TOOL_NAMES = new Set([
   "update_focus",
   "update_steps",
   "manage_subagents",
+  "browser_verify",
 ]);
 
 function toolsForMode(mode: AgentMode) {
@@ -443,7 +464,9 @@ export class AgentLoop {
     return { contextText: parts.join("\n\n"), retrievedSources };
   }
 
-  private createSessionState(input: Omit<SessionState, "status" | "abort" | "runtime" | "pendingApprovals">): SessionState {
+  private createSessionState(
+    input: Omit<SessionState, "status" | "abort" | "runtime" | "pendingApprovals" | "alwaysAllowPrefixes">,
+  ): SessionState {
     const runtime = createExecutionRuntime({
       workspaceRoot: input.workspace.path,
       workspaceId: input.workspace.id,
@@ -465,6 +488,7 @@ export class AgentLoop {
       abort: new AbortController(),
       runtime,
       pendingApprovals: new Map(),
+      alwaysAllowPrefixes: new Set(),
     };
     this.sessions.set(input.id, session);
     return session;
@@ -793,6 +817,34 @@ export class AgentLoop {
       return { callId: call.id, tool: "manage_subagents", status: "completed" as const, subagents: this.subagents.list(session.id), durationMs: 0 };
     }
 
+    if (call.name === "browser_verify") {
+      const started = Date.now();
+      const url = typeof args.url === "string" ? args.url : "";
+      const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
+      this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "browser_verify", arguments: args });
+      try {
+        const out = await verifyWebPage({ url, timeoutMs });
+        const res = {
+          callId: call.id,
+          tool: "browser_verify",
+          status: "completed" as const,
+          httpStatus: out.status,
+          url: out.url,
+          title: out.title,
+          textSnippet: out.textSnippet,
+          consoleErrors: out.consoleErrors,
+          browserEngine: out.browserEngine,
+          durationMs: Date.now() - started,
+        };
+        this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "browser_verify", status: "completed", durationMs: res.durationMs, result: res });
+        return res;
+      } catch (err) {
+        const errRes = { callId: call.id, tool: "browser_verify", status: "failed" as const, error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - started };
+        this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "browser_verify", status: "failed", durationMs: errRes.durationMs, result: errRes });
+        return errRes;
+      }
+    }
+
     if (session.mode === "plan" && !PLAN_MODE_TOOL_NAMES.has(call.name)) {
       const denied = {
         callId: call.id,
@@ -1006,6 +1058,10 @@ export class AgentLoop {
     if (session.policyMode === "auto" && (ctx.permission === "fs.write" || ctx.permission === "git.write")) {
       return Promise.resolve(true);
     }
+    const prefix = ctx.command ? extractApprovalPrefix(ctx.command) : null;
+    if (prefix && session.alwaysAllowPrefixes.has(prefix)) {
+      return Promise.resolve(true);
+    }
     session.status = "awaiting_approval";
     this.deps.db.updateSessionStatus(sessionId, "awaiting_approval");
     this.deps.emit({
@@ -1020,16 +1076,19 @@ export class AgentLoop {
         session.status = "running";
         resolvePromise(false);
       }, APPROVAL_TIMEOUT_MS);
-      session.pendingApprovals.set(ctx.callId, { resolve: resolvePromise, timer });
+      session.pendingApprovals.set(ctx.callId, { resolve: resolvePromise, timer, prefix });
     });
   }
 
-  approve(sessionId: string, callId: string, approved: boolean): boolean {
+  approve(sessionId: string, callId: string, approved: boolean, options?: { alwaysAllow?: boolean }): boolean {
     const session = this.sessions.get(sessionId);
     const pending = session?.pendingApprovals.get(callId);
     if (!session || !pending) return false;
     clearTimeout(pending.timer);
     session.pendingApprovals.delete(callId);
+    if (approved && options?.alwaysAllow && pending.prefix) {
+      session.alwaysAllowPrefixes.add(pending.prefix);
+    }
     session.status = approved ? "running" : session.status;
     pending.resolve(approved);
     return true;

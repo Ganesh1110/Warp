@@ -153,3 +153,26 @@ export async function evaluate(request: EvaluationRequest): Promise<EvaluationRe
 export function relativeTo(root: string, target: string): string {
   return relative(root, target) || ".";
 }
+
+const WRAPPER_BINARIES = new Set(["env", "sudo", "timeout", "xargs", "eval", "sh", "bash", "zsh", "cmd", "powershell"]);
+const UNSAFE_SHELL_CONSTRUCTS = /(\$\(|`|&&|\|\||;|\||\$\{?|\{.*,.*\})/;
+
+/**
+ * Extract a prefix-matchable approval key (e.g. `npm test`, `git status`)
+ * following Antigravity's auto-approval rules. Returns `null` for shell
+ * wrappers or dynamic shell constructs that must be approved exact-match only.
+ */
+export function extractApprovalPrefix(command: string, args: string[] = []): string | null {
+  const full = [command, ...args].join(" ").trim();
+  if (!full || UNSAFE_SHELL_CONSTRUCTS.test(full)) return null;
+
+  const tokens = full.split(/\s+/).filter(Boolean);
+  const bin = tokens[0]?.split("/").pop();
+  if (!bin || WRAPPER_BINARIES.has(bin)) return null;
+
+  const sub = tokens[1];
+  if (sub && !sub.startsWith("-")) {
+    return `${bin} ${sub}`;
+  }
+  return bin;
+}

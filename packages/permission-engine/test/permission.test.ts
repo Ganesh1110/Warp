@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { evaluate, analyzeCommand, resolveWithinWorkspace } from "../src/index.ts";
+import { evaluate, analyzeCommand, extractApprovalPrefix, resolveWithinWorkspace } from "../src/index.ts";
 
 let workspace: string;
 
@@ -57,5 +57,13 @@ describe("evaluate", () => {
   it("allows reads inside the workspace by default", async () => {
     const result = await evaluate({ permission: "fs.read", workspaceRoot: workspace, paths: ["README.md"] });
     expect(result.decision).toBe("allow");
+  });
+
+  it("extracts prefix-matchable approval keys and rejects wrappers/shell substitutions", () => {
+    expect(extractApprovalPrefix("npm", ["test", "--watch"])).toBe("npm test");
+    expect(extractApprovalPrefix("git status --short")).toBe("git status");
+    expect(extractApprovalPrefix("env", ["FOO=1", "npm", "test"])).toBeNull();
+    expect(extractApprovalPrefix("sh", ["-c", "npm test"])).toBeNull();
+    expect(extractApprovalPrefix("echo $(whoami)")).toBeNull();
   });
 });

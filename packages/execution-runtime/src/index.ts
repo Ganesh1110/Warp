@@ -5,8 +5,9 @@ export * from "./git-manager.ts";
 export * from "./tool-registry.ts";
 export * from "./argument-normalizer.ts";
 export * from "./tool-executor.ts";
+export * from "./sandbox.ts";
 
-import { ChildProcessSpawner } from "./pty.ts";
+import { createDefaultPtySpawner } from "./pty.ts";
 import { FileTools } from "./file-tools.ts";
 import { GitManager } from "./git-manager.ts";
 import { ProcessManager } from "./process-manager.ts";
@@ -33,7 +34,7 @@ export function createExecutionRuntime(options: ExecutionRuntimeOptions): Execut
   const fileTools = new FileTools(options.workspaceRoot);
   const gitManager = new GitManager(options.workspaceRoot);
   const processManager = new ProcessManager({
-    spawner: new ChildProcessSpawner(),
+    spawner: createDefaultPtySpawner(),
     onOutput: options.onOutput,
   });
   const executor = new ToolExecutor({

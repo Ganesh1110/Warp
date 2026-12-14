@@ -1,0 +1,108 @@
+import { createRequire } from "node:module";
+
+export interface BrowserVerifyInput {
+  url: string;
+  allowRemote?: boolean;
+  timeoutMs?: number;
+}
+
+export interface BrowserVerifyResult {
+  url: string;
+  status: number;
+  title: string;
+  textSnippet: string;
+  consoleErrors: string[];
+  browserEngine: "playwright" | "fetch-fallback";
+}
+
+function isLocalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1" || parsed.hostname === "[::1]")
+    );
+  } catch {
+    return false;
+  }
+}
+
+interface PlaywrightModule {
+  chromium: {
+    launch(opts: { headless: boolean }): Promise<{
+      newPage(): Promise<{
+        on(event: "console", cb: (msg: { type(): string; text(): string }) => void): void;
+        goto(url: string, opts: { timeout: number; waitUntil: "domcontentloaded" }): Promise<{ status(): number } | null>;
+        title(): Promise<string>;
+        evaluate<T>(fnOrExpr: string | (() => T)): Promise<T>;
+      }>;
+      close(): Promise<void>;
+    }>;
+  };
+}
+
+function loadPlaywright(): PlaywrightModule | null {
+  try {
+    const req = createRequire(import.meta.url);
+    return req("playwright") as PlaywrightModule;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verify a live web page (restricted to localhost/127.0.0.1 by default).
+ * Uses Playwright headless Chromium if installed, otherwise falls back to HTTP fetch.
+ */
+export async function verifyWebPage(input: BrowserVerifyInput): Promise<BrowserVerifyResult> {
+  if (!input.allowRemote && !isLocalUrl(input.url)) {
+    throw new Error("browser_verify only allows localhost / 127.0.0.1 URLs unless allowRemote is explicitly set.");
+  }
+
+  const timeoutMs = input.timeoutMs ?? 15_000;
+  const pw = loadPlaywright();
+
+  if (pw) {
+    const browser = await pw.chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      const consoleErrors: string[] = [];
+      page.on("console", (msg) => {
+        if (msg.type() === "error") consoleErrors.push(msg.text());
+      });
+      const resp = await page.goto(input.url, { timeout: timeoutMs, waitUntil: "domcontentloaded" });
+      const title = await page.title();
+      const textSnippet = await page.evaluate<string>("(document.body && document.body.innerText ? document.body.innerText : '').trim().slice(0, 1000)");
+      return {
+        url: input.url,
+        status: resp?.status() ?? 200,
+        title,
+        textSnippet,
+        consoleErrors,
+        browserEngine: "playwright",
+      };
+    } finally {
+      await browser.close();
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(input.url, { signal: controller.signal });
+    const html = await res.text();
+    const titleMatch = html.match(/<title[^>]*>([^<]*)<\/title>/i);
+    const title = titleMatch?.[1]?.trim() ?? "";
+    const textSnippet = html.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1000);
+    return {
+      url: input.url,
+      status: res.status,
+      title,
+      textSnippet,
+      consoleErrors: [],
+      browserEngine: "fetch-fallback",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}

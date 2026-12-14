@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createRequire } from "node:module";
 
 export interface PtySpawnOptions {
   command: string;
@@ -19,6 +20,7 @@ export interface PtyOutput {
 export interface PtyHandle {
   pid: number | undefined;
   write(input: string): void;
+  resize?(cols: number, rows: number): void;
   kill(signal?: NodeJS.Signals): void;
   onData(listener: (output: PtyOutput) => void): void;
   onExit(listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
@@ -84,4 +86,102 @@ export class ChildProcessSpawner implements PtySpawner {
       },
     };
   }
+}
+
+interface NodePtyModule {
+  spawn(
+    file: string,
+    args: string[],
+    options: { name?: string; cols?: number; rows?: number; cwd?: string; env?: Record<string, string> },
+  ): {
+    pid: number;
+    write(data: string): void;
+    resize(cols: number, rows: number): void;
+    kill(signal?: string): void;
+    onData(cb: (data: string) => void): void;
+    onExit(cb: (e: { exitCode: number; signal?: number }) => void): void;
+  };
+}
+
+function loadNodePty(): NodePtyModule | null {
+  try {
+    const req = createRequire(import.meta.url);
+    return req("node-pty") as NodePtyModule;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Full-TTY spawner backed by `node-pty` when installed, with graceful fallback
+ * to `ChildProcessSpawner` when native `node-pty` is unavailable.
+ */
+export class NodePtySpawner implements PtySpawner {
+  private readonly fallback = new ChildProcessSpawner();
+  private readonly ptyModule = loadNodePty();
+
+  get hasNativePty(): boolean {
+    return this.ptyModule !== null;
+  }
+
+  spawn(options: PtySpawnOptions): PtyHandle {
+    if (!this.ptyModule || options.shell) {
+      return this.fallback.spawn(options);
+    }
+
+    const term = this.ptyModule.spawn(options.command, options.args, {
+      name: "xterm-256color",
+      cols: 120,
+      rows: 36,
+      cwd: options.cwd,
+      env: { ...process.env, ...options.env } as Record<string, string>,
+    });
+
+    let sequence = 0;
+    const dataListeners: ((o: PtyOutput) => void)[] = [];
+    const exitListeners: ((c: number | null, s: NodeJS.Signals | null) => void)[] = [];
+
+    term.onData((chunk) => {
+      if (!chunk) return;
+      sequence += 1;
+      const out: PtyOutput = { sequence, stream: "stdout", chunk };
+      for (const l of dataListeners) l(out);
+    });
+
+    term.onExit(({ exitCode }) => {
+      for (const l of exitListeners) l(exitCode, null);
+    });
+
+    return {
+      pid: term.pid,
+      write(input: string) {
+        term.write(input);
+      },
+      resize(cols: number, rows: number) {
+        term.resize(cols, rows);
+      },
+      kill(signal?: NodeJS.Signals) {
+        term.kill(signal);
+      },
+      onData(listener) {
+        dataListeners.push(listener);
+      },
+      onExit(listener) {
+        exitListeners.push(listener);
+      },
+      dispose() {
+        dataListeners.length = 0;
+        exitListeners.length = 0;
+        try {
+          term.kill();
+        } catch {
+          // Ignore if already exited
+        }
+      },
+    };
+  }
+}
+
+export function createDefaultPtySpawner(): PtySpawner {
+  return new NodePtySpawner();
 }
