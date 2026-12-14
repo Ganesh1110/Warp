@@ -102,6 +102,18 @@ export class DaemonServer {
 
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    if (url.pathname === "/") {
+      this.json(res, 200, {
+        service: "code-agent-daemon",
+        status: "ok",
+        endpoints: {
+          health: "GET /health",
+          status: "GET /status (token required)",
+          websocket: "WS /?token=<token> (JSON-RPC)",
+        },
+      });
+      return;
+    }
     if (url.pathname === "/health") {
       this.json(res, 200, { ok: true, uptimeMs: Date.now() - this.startedAt });
       return;
