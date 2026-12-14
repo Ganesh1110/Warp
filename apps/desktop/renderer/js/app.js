@@ -280,6 +280,7 @@
                     <div class="list-item-title">${escapeHtml(w.name)}</div>
                     <div class="list-item-sub mono">${escapeHtml(w.path)}</div>
                   </div>
+                  <button type="button" class="list-item-del" data-del-ws="${escapeHtml(w.path)}" title="Remove project">${Icons.trash(12)}</button>
                 </div>
               `,
                   )
@@ -300,6 +301,7 @@
                     <div class="list-item-title">${escapeHtml(s.title || s.id.slice(0, 12))}</div>
                     <div class="list-item-sub">${escapeHtml(s.status)} · ${CA.formatRelative(s.updated_at)}</div>
                   </div>
+                  <button type="button" class="list-item-del" data-del-session="${escapeHtml(s.id)}" title="Delete chat">${Icons.trash(12)}</button>
                 </div>
               `,
                   )
@@ -308,8 +310,20 @@
         </div>
       `;
       $("sbNewChatBtn").addEventListener("click", startNewChat);
+      body.querySelectorAll("[data-del-ws]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeWorkspaceOrProject(btn.dataset.delWs);
+        });
+      });
       body.querySelectorAll("[data-open-ws]").forEach((el) => {
         el.addEventListener("click", () => openWorkspaceByPath(el.dataset.openWs));
+      });
+      body.querySelectorAll("[data-del-session]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          deleteSessionById(btn.dataset.delSession);
+        });
       });
       body.querySelectorAll("[data-session-id]").forEach((el) => {
         el.addEventListener("click", () => loadSession(el.dataset.sessionId));
@@ -343,10 +357,19 @@
                   <div class="list-item-title">${escapeHtml(s.title || "Untitled")}</div>
                   <div class="list-item-sub">${escapeHtml(s.model || "—")} · ${escapeHtml(s.status)}</div>
                 </div>
+                <button type="button" class="list-item-del" data-del-session="${escapeHtml(s.id)}" title="Delete chat">${Icons.trash(12)}</button>
               </div>
             `,
                 )
                 .join("");
+        $("sessionFilterList")
+          .querySelectorAll("[data-del-session]")
+          .forEach((btn) =>
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              deleteSessionById(btn.dataset.delSession);
+            }),
+          );
         $("sessionFilterList")
           .querySelectorAll("[data-session-id]")
           .forEach((el) => el.addEventListener("click", () => loadSession(el.dataset.sessionId)));
@@ -655,18 +678,63 @@
       return;
     }
 
-    stream.innerHTML = state.timeline
-      .map((item) => {
-        if (item.kind === "tool") {
-          return renderToolCardHtml(item);
-        }
-        const roleLabel =
-          item.kind === "user"
-            ? "You"
-            : item.kind === "assistant"
-              ? "Code Agent"
-              : item.kind === "thought"
-                ? "Agent Thought"
+    const activeTool = [...state.toolCalls.values()].find((t) => t.status === "running");
+    const thinkingHtml =
+      state.taskStatus === "running"
+        ? `
+          <div class="thinking-indicator">
+            <span class="pulse-dots"><span></span><span></span><span></span></span>
+            <span>${activeTool ? `Running <code class="inline-code">${escapeHtml(activeTool.tool)}</code>…` : "Thinking…"}</span>
+          </div>
+        `
+        : "";
+
+    stream.innerHTML =
+      state.timeline
+        .map((item) => {
+          if (item.kind === "tool") {
+            return renderToolCardHtml(item);
+          }
+          if (item.kind === "thought") {
+            const raw = String(item.text || "");
+            const isCtx = raw.startsWith("Retrieved project context:");
+            const sources = isCtx
+              ? raw
+                  .replace("Retrieved project context:", "")
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : [];
+            const title = isCtx
+              ? `Analyzed project context · ${sources.length} source${sources.length === 1 ? "" : "s"}`
+              : raw.slice(0, 80);
+            const bodyHtml = isCtx
+              ? sources
+                  .map((src) => {
+                    const filePath = src.split(":")[0];
+                    const clickable = filePath.includes("/") || filePath.includes(".");
+                    return `<span class="context-chip mono" ${clickable ? `data-thought-file="${escapeHtml(filePath)}" style="cursor:pointer;"` : ""}>${escapeHtml(src)}</span>`;
+                  })
+                  .join("")
+              : `<span>${escapeHtml(raw)}</span>`;
+            return `
+              <div class="thought-block collapsed" data-timeline-id="${escapeHtml(item.id)}">
+                <div class="thought-header" data-toggle-thought="${escapeHtml(item.id)}">
+                  <div class="thought-header-left">
+                    ${Icons.sparkles(13)}
+                    <span class="truncate">${escapeHtml(title)}</span>
+                  </div>
+                  <span class="pill-meta">${CA.formatTime(item.ts)}</span>
+                </div>
+                <div class="thought-body">${bodyHtml}</div>
+              </div>
+            `;
+          }
+          const roleLabel =
+            item.kind === "user"
+              ? "You"
+              : item.kind === "assistant"
+                ? "Code Agent"
                 : "Error";
         const rendered =
           item.kind === "assistant"
@@ -694,7 +762,21 @@
           </article>
         `;
       })
-      .join("");
+      .join("") + thinkingHtml;
+
+    stream.querySelectorAll("[data-toggle-thought]").forEach((hdr) => {
+      hdr.addEventListener("click", () => {
+        const block = hdr.closest(".thought-block");
+        if (block) block.classList.toggle("collapsed");
+      });
+    });
+
+    stream.querySelectorAll("[data-thought-file]").forEach((chip) => {
+      chip.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openProjectFileInEditor(chip.dataset.thoughtFile);
+      });
+    });
 
     // Bind message & code block actions
     stream.querySelectorAll("[data-copy-msg]").forEach((btn) => {
@@ -1433,6 +1515,59 @@
     }
   }
 
+  async function deleteSessionById(sessionId) {
+    if (!sessionId) return;
+    try {
+      await rpc.call("session.delete", { sessionId });
+      state.sessions = state.sessions.filter((s) => s.id !== sessionId);
+      if (state.activeSessionId === sessionId) {
+        startNewChat();
+      } else {
+        renderSidebar();
+      }
+      toast("Chat deleted", "warn");
+    } catch (err) {
+      toast(`Failed to delete chat: ${err.message}`, "error");
+    }
+  }
+
+  async function removeWorkspaceOrProject(rootPath, projectId) {
+    const proj = projectId
+      ? state.projects.find((p) => p.id === projectId)
+      : state.projects.find((p) => p.rootPath === rootPath);
+    if (proj) {
+      try {
+        await rpc.call("project.delete", { projectId: proj.id });
+      } catch (err) {
+        toast(`Failed to delete project: ${err.message}`, "error");
+        return;
+      }
+      state.projects = state.projects.filter((p) => p.id !== proj.id);
+      if (state.activeProject?.id === proj.id) {
+        state.activeProject = null;
+        state.projectKnowledge = null;
+        state.projectTree = [];
+        state.gitStatus = null;
+      }
+    }
+    const targetPath = rootPath || proj?.rootPath;
+    if (targetPath) {
+      state.recentWorkspaces = state.recentWorkspaces.filter((r) => r.path !== targetPath);
+      storage.set("recentWorkspaces", state.recentWorkspaces);
+      if (CA.getActiveWorkspace()?.path === targetPath) {
+        state.activeWorkspaceId = null;
+        storage.set("activeWorkspaceId", null);
+      }
+    }
+    renderChrome();
+    renderSidebar();
+    renderRightPanel();
+    renderComposerContext();
+    if (state.viewMode === "projects") renderProjectsHome();
+    if (state.viewMode === "knowledge") renderKnowledgeExplorer();
+    toast("Project removed", "warn");
+  }
+
   function startNewChat() {
     state.activeSessionId = null;
     state.taskStatus = "idle";
@@ -1706,17 +1841,7 @@
     });
 
     body.querySelectorAll("[data-del-proj]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          await rpc.call("project.delete", { projectId: btn.dataset.delProj });
-          state.projects = state.projects.filter((p) => p.id !== btn.dataset.delProj);
-          if (state.activeProject?.id === btn.dataset.delProj) state.activeProject = null;
-          renderProjectsHome();
-          toast("Project removed from index", "warn");
-        } catch (err) {
-          toast(`Failed to remove project: ${err.message}`, "error");
-        }
-      });
+      btn.addEventListener("click", () => removeWorkspaceOrProject(null, btn.dataset.delProj));
     });
   }
 

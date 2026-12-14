@@ -106,6 +106,11 @@ export class Database {
     return this.db.prepare(`SELECT * FROM sessions ORDER BY updated_at DESC`).all() as unknown as SessionRow[];
   }
 
+  deleteSession(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM sessions WHERE id = ?`).run(id);
+    return res.changes > 0;
+  }
+
   appendMessage(input: { sessionId: string; role: string; content: string; toolCallId?: string; name?: string }): MessageRow {
     const id = randomUUID();
     const ts = this.now();

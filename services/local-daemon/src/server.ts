@@ -376,6 +376,8 @@ export class DaemonServer {
         const id = String(params.sessionId);
         return { session: this.db.getSession(id), messages: this.db.listMessages(id) };
       }
+      case "session.delete":
+        return { ok: this.db.deleteSession(String(params.sessionId)) };
       default:
         throw new Error(`Unknown method: ${request.method}`);
     }

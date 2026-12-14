@@ -1741,3 +1741,107 @@ a {
 .model-table tr.active-row {
   background: var(--accent-primary-muted);
 }
+
+.list-item-del {
+  opacity: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: opacity var(--ease-fast), color var(--ease-fast), background var(--ease-fast);
+}
+
+.list-item:hover .list-item-del {
+  opacity: 1;
+}
+
+.list-item-del:hover {
+  color: var(--status-error);
+  background: var(--status-error-muted);
+}
+
+/* ── Antigravity-style Collapsible Thought / Context & Live Thinking Indicator ── */
+.thought-block {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.thought-header {
+  padding: 7px var(--sp-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  cursor: pointer;
+  user-select: none;
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  transition: background var(--ease-fast), color var(--ease-fast);
+}
+
+.thought-header:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.thought-header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.thought-body {
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--fs-11);
+  color: var(--text-secondary);
+}
+
+.thought-block.collapsed .thought-body {
+  display: none;
+}
+
+.thinking-indicator {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 8px var(--sp-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+
+.pulse-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.pulse-dots span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  animation: ca-pulse 1.2s infinite ease-in-out;
+}
+
+.pulse-dots span:nth-child(2) { animation-delay: 0.2s; }
+.pulse-dots span:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes ca-pulse {
+  0%, 80%, 100% { opacity: 0.25; transform: scale(0.85); }
+  40% { opacity: 1; transform: scale(1); }
+}
