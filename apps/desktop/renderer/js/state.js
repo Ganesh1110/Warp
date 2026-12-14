@@ -1,0 +1,68 @@
+/**
+ * Code Agent — Centralized Application State
+ */
+(function (global) {
+  const CA = (global.CodeAgent = global.CodeAgent || {});
+
+  CA.state = {
+    // Connection
+    daemonUrl: CA.storage.get("daemonUrl", "ws://127.0.0.1:4319"),
+    daemonToken: CA.storage.get("daemonToken", ""),
+    connectionStatus: "disconnected",
+
+    // Layout & Theme
+    theme: CA.storage.get("theme", "dark"),
+    sidebarCollapsed: CA.storage.get("sidebarCollapsed", false),
+    rightCollapsed: CA.storage.get("rightCollapsed", false),
+    terminalCollapsed: CA.storage.get("terminalCollapsed", true),
+    sidebarSection: "chat", // chat | sessions | explorer | search | approvals
+    viewMode: "agent", // agent | editor | split
+
+    // Workspace
+    workspaces: [],
+    recentWorkspaces: CA.storage.get("recentWorkspaces", []),
+    activeWorkspaceId: CA.storage.get("activeWorkspaceId", null),
+
+    // Providers & Models
+    providers: [],
+    providerHealth: {},
+    modelsByProvider: {},
+    activeProviderId: CA.storage.get("activeProviderId", ""),
+    activeModelId: CA.storage.get("activeModelId", ""),
+    agentMode: CA.storage.get("agentMode", "build"), // build | plan
+
+    // Sessions & Chat
+    sessions: [],
+    activeSessionId: null,
+    taskStatus: "idle", // idle | running | awaiting_approval | completed | failed | cancelled
+    streamingAssistantId: null,
+    timeline: [], // [{ id, kind: 'user'|'assistant'|'thought'|'error'|'tool', ... }]
+    toolCalls: new Map(), // callId -> tool item
+    codeBlocks: new Map(), // blockId -> { id, lang, code }
+    attachedFiles: [], // paths attached in composer
+
+    // Context & Files
+    referencedFiles: new Set(),
+    modifiedFiles: new Set(),
+    openFiles: [], // [{ path, name, content, lang }]
+    activeFilePath: null,
+
+    // Approvals
+    pendingApprovals: [], // [{ sessionId, callId, reason, tool, arguments, receivedAt }]
+    approvalHistory: [],
+
+    // Terminal
+    terminalStreams: new Map(), // processId -> { processId, output, status, startedAt }
+    activeTerminalId: null,
+    terminalAutoScroll: true,
+  };
+
+  CA.getActiveWorkspace = () =>
+    CA.state.workspaces.find((w) => w.id === CA.state.activeWorkspaceId) || null;
+
+  CA.getActiveProvider = () =>
+    CA.state.providers.find((p) => p.id === CA.state.activeProviderId) || null;
+
+  CA.getActiveSession = () =>
+    CA.state.sessions.find((s) => s.id === CA.state.activeSessionId) || null;
+})(window);

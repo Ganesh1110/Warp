@@ -2,67 +2,310 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
     <title>Code Agent</title>
+    <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand">Code Agent</div>
-      <div class="conn">
-        <span id="status-dot" class="dot"></span>
-        <input id="url" placeholder="ws://127.0.0.1:4319" />
-        <input id="token" type="password" placeholder="token" />
-        <button id="connect">Connect</button>
-      </div>
-    </header>
-
-    <main class="layout">
-      <aside class="sidebar">
-        <section>
-          <h2>Workspace</h2>
-          <input id="workspace-path" placeholder="/path/to/project" />
-          <button id="open-workspace">Open workspace</button>
-          <div id="workspace-info" class="muted"></div>
-        </section>
-
-        <section>
-          <h2>Agent</h2>
-          <label>Provider id <input id="provider-id" value="ollama" /></label>
-          <label>Model <input id="model" value="qwen2.5-coder" /></label>
-        </section>
-
-        <section>
-          <h2>Providers</h2>
-          <button id="list-providers">Refresh</button>
-          <ul id="providers" class="list"></ul>
-        </section>
-      </aside>
-
-      <section class="chat">
-        <div id="log" class="log"></div>
-        <div id="approval" class="approval hidden">
-          <span id="approval-reason"></span>
-          <button id="approve" class="ok">Approve</button>
-          <button id="deny" class="danger">Deny</button>
-        </div>
-        <form id="composer" class="composer">
-          <textarea id="message" placeholder="Describe the coding task…" rows="3"></textarea>
-          <div class="composer-actions">
-            <button type="submit" id="send">Send task</button>
-            <button type="button" id="cancel" class="danger">Cancel</button>
+    <div class="app-shell">
+      <!-- Top Toolbar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn" id="toggleSidebarBtn" title="Toggle Sidebar (Cmd/Ctrl+B)" aria-label="Toggle Sidebar"></button>
+          <div class="brand">
+            <span class="brand-mark" id="brandMark"></span>
+            <span>Code Agent</span>
           </div>
-        </form>
-      </section>
+          <button class="pill-btn" id="workspaceSelectorBtn" title="Open or Switch Workspace">
+            <span class="pill-primary" id="topbarWorkspaceName">No workspace</span>
+            <span class="pill-meta" id="topbarWorkspaceId">Open</span>
+          </button>
+        </div>
 
-      <aside class="activity">
-        <h2>Tool activity</h2>
-        <ul id="tools" class="list"></ul>
-        <h2>Terminal</h2>
-        <pre id="terminal"></pre>
-      </aside>
-    </main>
+        <div class="topbar-center">
+          <div class="segmented" role="tablist" aria-label="Workspace View Mode">
+            <button type="button" class="segmented-btn active" data-view-mode="agent" role="tab" aria-selected="true">Agent</button>
+            <button type="button" class="segmented-btn" data-view-mode="split" role="tab" aria-selected="false">Split</button>
+            <button type="button" class="segmented-btn" data-view-mode="editor" role="tab" aria-selected="false">Editor</button>
+          </div>
 
-    <script src="app.js"></script>
+          <button class="pill-btn" id="topbarModelBtn" title="Configure Model & Provider">
+            <span class="pill-primary" id="topbarModelName">No model</span>
+            <span class="pill-meta" id="topbarProviderName">—</span>
+          </button>
+        </div>
+
+        <div class="topbar-right">
+          <button class="approval-pill hidden" id="topbarApprovalBtn" title="Review Pending Approval">
+            <span id="topbarApprovalCount">1</span>
+            <span>Approval Required</span>
+          </button>
+
+          <button class="conn-pill" id="topbarConnBtn" title="Daemon Connection">
+            <span class="status-dot" id="topbarConnDot"></span>
+            <span id="topbarConnLabel">Disconnected</span>
+          </button>
+
+          <button class="icon-btn" id="cmdPaletteBtn" title="Command Palette (Cmd/Ctrl+K)" aria-label="Command Palette"></button>
+          <button class="icon-btn" id="themeToggleBtn" title="Toggle Dark/Light Theme" aria-label="Toggle Theme"></button>
+          <button class="icon-btn" id="toggleRightBtn" title="Toggle Activity Panel" aria-label="Toggle Activity Panel"></button>
+          <button class="icon-btn" id="settingsBtn" title="Settings & Providers" aria-label="Settings"></button>
+        </div>
+      </header>
+
+      <!-- Main Workbench -->
+      <div class="workbench">
+        <!-- Activity Rail -->
+        <nav class="activity-rail" aria-label="Primary Navigation">
+          <div class="rail-group">
+            <button type="button" class="rail-btn active" data-rail="chat" title="Agent Chat"></button>
+            <button type="button" class="rail-btn" data-rail="sessions" title="Agent Sessions"></button>
+            <button type="button" class="rail-btn" data-rail="explorer" title="Workspace Explorer"></button>
+            <button type="button" class="rail-btn" data-rail="search" title="Search Session"></button>
+            <button type="button" class="rail-btn" data-rail="approvals" title="Security & Approvals">
+              <span class="rail-badge hidden" id="railApprovalBadge">0</span>
+            </button>
+          </div>
+          <div class="rail-group">
+            <button type="button" class="rail-btn" id="railTerminalBtn" title="Toggle Terminal (Cmd/Ctrl+`)"></button>
+          </div>
+        </nav>
+
+        <!-- Left Sidebar -->
+        <aside class="sidebar" id="leftSidebar" aria-label="Navigation and Workspace">
+          <div class="sidebar-header">
+            <span class="sidebar-title" id="sidebarTitle">Agent Chat</span>
+            <button type="button" class="icon-btn" id="sidebarNewChatBtn" title="New Chat"></button>
+          </div>
+
+          <div class="sidebar-body" id="sidebarBody"></div>
+
+          <div class="sidebar-footer">
+            <div class="info-row">
+              <span class="k">Workspace</span>
+              <span class="v mono" id="sidebarWorkspacePath">Not open</span>
+            </div>
+            <button type="button" class="btn-secondary-sm" id="openWorkspaceBtn">
+              Open Workspace Folder
+            </button>
+          </div>
+        </aside>
+
+        <div class="resize-handle-x" id="leftResizeHandle" role="separator" aria-orientation="vertical"></div>
+
+        <!-- Center Panel -->
+        <main class="center-panel" id="centerPanel">
+          <div class="center-main">
+            <!-- Agent Mode Pane -->
+            <section class="agent-pane" id="agentPane" aria-label="Agent Workspace">
+              <div class="pane-subheader">
+                <div class="pane-subheader-left">
+                  <span class="status-dot" id="sessionStatusDot"></span>
+                  <span class="truncate" id="sessionTitleLabel" style="font-weight: var(--fw-medium);">New Session</span>
+                </div>
+                <div class="pane-subheader-right">
+                  <span class="pill-meta mono" id="sessionModeBadge">BUILD</span>
+                  <button type="button" class="btn-secondary-sm" id="newChatHeaderBtn" style="height:24px; padding:0 8px; font-size:11px;">New Chat</button>
+                </div>
+              </div>
+
+              <div class="chat-scroll" id="chatScroll">
+                <div class="chat-stream" id="chatStream"></div>
+              </div>
+
+              <!-- Fixed Bottom Prompt Composer -->
+              <div class="composer-wrap">
+                <form class="composer-box" id="composerForm">
+                  <div class="composer-context-row" id="composerContextRow"></div>
+                  <textarea
+                    class="composer-input"
+                    id="composerInput"
+                    rows="2"
+                    placeholder="Ask anything about your codebase..."
+                    aria-label="Prompt composer"
+                  ></textarea>
+                  <div class="composer-footer">
+                    <div class="composer-controls-left">
+                      <select class="select-compact" id="composerModeSelect" aria-label="Agent Mode">
+                        <option value="build">Mode: Build</option>
+                        <option value="plan">Mode: Plan</option>
+                      </select>
+                      <select class="select-compact" id="composerModelSelect" aria-label="Model Selection">
+                        <option value="">Select model...</option>
+                      </select>
+                    </div>
+                    <div class="composer-controls-right">
+                      <span class="kbd">Enter</span>
+                      <button type="button" class="stop-btn hidden" id="stopTaskBtn">Stop</button>
+                      <button type="submit" class="send-btn" id="sendTaskBtn">Send</button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+            </section>
+
+            <!-- Editor Mode Pane -->
+            <section class="editor-pane hidden" id="editorPane" aria-label="Code Editor">
+              <div class="editor-tabs" id="editorTabs"></div>
+              <div class="editor-breadcrumbs" id="editorBreadcrumbs">
+                <span class="mono truncate" id="editorFilePath">No file open</span>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <button type="button" class="msg-action-btn" id="editorAttachBtn">Attach to Chat</button>
+                  <button type="button" class="msg-action-btn" id="editorCopyBtn">Copy</button>
+                </div>
+              </div>
+              <div class="editor-content" id="editorContent"></div>
+            </section>
+          </div>
+
+          <div class="resize-handle-y hidden" id="terminalResizeHandle" role="separator" aria-orientation="horizontal"></div>
+
+          <!-- Bottom Terminal Panel -->
+          <section class="terminal-panel collapsed" id="terminalPanel" aria-label="Integrated Terminal">
+            <div class="terminal-header">
+              <div class="terminal-tabs" id="terminalTabs"></div>
+              <div style="display:flex; align-items:center; gap:4px;">
+                <button type="button" class="msg-action-btn" id="terminalAutoScrollBtn">Auto-scroll: On</button>
+                <button type="button" class="msg-action-btn" id="terminalCopyBtn">Copy</button>
+                <button type="button" class="msg-action-btn" id="terminalClearBtn">Clear</button>
+                <button type="button" class="icon-btn" id="terminalCloseBtn" title="Collapse Terminal" style="width:22px;height:22px;"></button>
+              </div>
+            </div>
+            <pre class="terminal-output" id="terminalOutput">Waiting for agent terminal output...</pre>
+          </section>
+        </main>
+
+        <div class="resize-handle-x" id="rightResizeHandle" role="separator" aria-orientation="vertical"></div>
+
+        <!-- Right Panel — Agent Activity & Context -->
+        <aside class="right-panel" id="rightPanel" aria-label="Agent Activity and Context">
+          <div class="sidebar-header">
+            <span class="sidebar-title">Activity &amp; Context</span>
+            <button type="button" class="icon-btn" id="closeRightBtn" title="Collapse Panel"></button>
+          </div>
+          <div class="right-panel-body" id="rightPanelBody"></div>
+        </aside>
+      </div>
+
+      <!-- Bottom Status Bar -->
+      <footer class="statusbar">
+        <div class="statusbar-left">
+          <span class="status-item" id="statusConnItem" title="Click to configure daemon connection">
+            <span class="status-dot" id="statusBarConnDot"></span>
+            <span id="statusBarConnText">Disconnected</span>
+          </span>
+          <span class="status-item" id="statusModelItem" title="Click to switch model/provider">
+            <span id="statusBarModelText">Model: —</span>
+          </span>
+          <span class="status-item" id="statusWorkspaceItem" title="Click to open workspace">
+            <span id="statusBarWorkspaceText">Workspace: —</span>
+          </span>
+        </div>
+        <div class="statusbar-right">
+          <span class="status-item" id="statusTerminalItem" title="Toggle Terminal">
+            <span id="statusBarTerminalText">Terminal: 0</span>
+          </span>
+          <span class="status-item" id="statusTaskItem">
+            <span id="statusBarTaskText">Idle</span>
+          </span>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Security Approval Dialog -->
+    <div class="modal-overlay hidden" id="approvalModal" role="dialog" aria-modal="true" aria-labelledby="approvalModalTitle">
+      <div class="modal-card">
+        <div class="modal-header">
+          <span id="approvalModalTitle">Security Approval Required</span>
+          <span class="status-badge awaiting_approval">Awaiting Approval</span>
+        </div>
+        <div class="modal-body">
+          <div class="field-group">
+            <span class="field-label">Requested Operation</span>
+            <div class="tool-pre" id="approvalReasonBox"></div>
+          </div>
+          <div class="field-group" id="approvalToolGroup">
+            <span class="field-label">Tool &amp; Arguments</span>
+            <pre class="tool-pre" id="approvalToolBox"></pre>
+          </div>
+          <div class="info-row">
+            <span class="k">Session</span>
+            <span class="v mono" id="approvalSessionId">—</span>
+          </div>
+          <div class="info-row">
+            <span class="k">Call ID</span>
+            <span class="v mono" id="approvalCallId">—</span>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary-sm" id="approvalRejectBtn">Reject</button>
+          <button type="button" class="btn-primary-sm" id="approvalApproveBtn">Approve Operation</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Connection & Settings Modal -->
+    <div class="modal-overlay hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+      <div class="modal-card" style="max-width: 540px;">
+        <div class="modal-header">
+          <span id="settingsModalTitle">Daemon &amp; Provider Settings</span>
+          <button type="button" class="icon-btn" id="closeSettingsBtn" aria-label="Close Settings"></button>
+        </div>
+        <div class="modal-body">
+          <div class="field-group">
+            <label class="field-label" for="cfgDaemonUrl">Daemon WebSocket URL</label>
+            <input type="text" class="input-sm mono" id="cfgDaemonUrl" value="ws://127.0.0.1:4319" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="cfgDaemonToken">Authentication Token (leave empty if --no-auth)</label>
+            <input type="password" class="input-sm mono" id="cfgDaemonToken" placeholder="Optional bearer/query token" />
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn-primary-sm" id="cfgConnectBtn">Connect</button>
+            <button type="button" class="btn-secondary-sm" id="cfgDisconnectBtn">Disconnect</button>
+          </div>
+
+          <hr style="border:none; border-top:1px solid var(--border-subtle); width:100%; margin:4px 0;" />
+
+          <div class="field-group">
+            <span class="field-label">Connected Providers</span>
+            <div id="settingsProviderList" style="display:flex; flex-direction:column; gap:6px;"></div>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">Open Workspace by Path</span>
+            <div style="display:flex; gap:8px;">
+              <input type="text" class="input-sm mono" id="cfgWorkspacePath" placeholder="/path/to/project" />
+              <button type="button" class="btn-secondary-sm" id="cfgBrowseWorkspaceBtn">Browse</button>
+              <button type="button" class="btn-primary-sm" id="cfgOpenWorkspaceBtn">Open</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary-sm" id="closeSettingsFooterBtn">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Command Palette -->
+    <div class="modal-overlay hidden" id="paletteModal" role="dialog" aria-modal="true" aria-label="Command Palette">
+      <div class="palette-card">
+        <input type="text" class="palette-input" id="paletteInput" placeholder="Type a command or search..." />
+        <div class="palette-list" id="paletteList"></div>
+      </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+    <script defer src="js/utils.js"></script>
+    <script defer src="js/markdown.js"></script>
+    <script defer src="js/rpc.js"></script>
+    <script defer src="js/state.js"></script>
+    <script defer src="js/app.js"></script>
   </body>
 </html>
