@@ -14,18 +14,18 @@ sessions.
 This repository is the runnable foundation of the platform. The core systems are
 implemented and tested:
 
-| Area | Status |
-| --- | --- |
-| Shared contracts (tools, events, provider types) | Implemented |
-| Permission engine (path containment, command analysis) | Implemented + tested |
-| Execution runtime (files, process manager, git, tool executor) | Implemented + tested |
-| Model gateway (Ollama, LM Studio, vLLM, OpenAI-compatible, InfoSpica) | Implemented |
-| Compatibility test suite + scoring | Implemented + tested |
-| Local daemon (HTTP + WebSocket JSON-RPC, SQLite, agent loop) | Implemented + tested |
-| Desktop app (Electron main/preload/renderer) | Scaffolded |
-| VS Code extension | Scaffolded |
-| CLI client | Scaffolded |
-| Python planning service (FastAPI) | Stub |
+| Area                                                                  | Status               |
+| --------------------------------------------------------------------- | -------------------- |
+| Shared contracts (tools, events, provider types)                      | Implemented          |
+| Permission engine (path containment, command analysis)                | Implemented + tested |
+| Execution runtime (files, process manager, git, tool executor)        | Implemented + tested |
+| Model gateway (Ollama, LM Studio, vLLM, OpenAI-compatible, InfoSpica) | Implemented          |
+| Compatibility test suite + scoring                                    | Implemented + tested |
+| Local daemon (HTTP + WebSocket JSON-RPC, SQLite, agent loop)          | Implemented + tested |
+| Desktop app (Electron main/preload/renderer)                          | Scaffolded           |
+| VS Code extension                                                     | Scaffolded           |
+| CLI client                                                            | Scaffolded           |
+| Python planning service (FastAPI)                                     | Stub                 |
 
 ## Quickstart
 
@@ -52,7 +52,7 @@ The daemon listens on `127.0.0.1:4319` by default. It exposes:
 curl -s http://127.0.0.1:11434/api/tags   # ensure Ollama is running
 
 # Via CLI once the CLI is installed (apps/cli):
-code-agent provider:register --json '{"id":"ollama","kind":"ollama","label":"Ollama","baseUrl":"http://127.0.0.1:11434","model":"qwen2.5-coder"}'
+code-agent provider:register --json '{"id":"ollama","kind":"ollama","label":"Ollama","baseUrl":"http://127.0.0.1:11434","model":"llama3.1:8b"}'
 
 # InfoSpica (hosted, OpenAI-compatible). Keep the key out of config:
 #   set CODE_AGENT_SECRET_INFOSPICA and use "apiKeyRef":"secure-store:infospica"
@@ -62,15 +62,15 @@ code-agent provider:register --json '{"id":"infospica-gemma","kind":"infospica",
 ### Run a task
 
 ```bash
-code-agent task "Add an npm test script and verify it runs" --workspace . --provider ollama --model qwen2.5-coder
+code-agent task "Add an npm test script and verify it runs" --workspace . --provider ollama --model llama3.1:8b
 ```
 
 ### Check a model's agent compatibility
 
 ```bash
-code-agent compat --provider ollama --model qwen2.5-coder
+code-agent compat --provider ollama --model llama3.1:8b
 # or from the monorepo:
-npm run compat -- --kind ollama --model qwen2.5-coder
+npm run compat -- --kind ollama --model llama3.1:8b
 ```
 
 ## Repository layout

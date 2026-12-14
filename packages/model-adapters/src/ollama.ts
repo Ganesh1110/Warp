@@ -120,6 +120,7 @@ export class OllamaProvider extends BaseProvider {
       },
     };
     if (options.tools?.length) body.tools = options.tools;
+    if (options.jsonSchema) body.format = options.jsonSchema;
     return body;
   }
 }

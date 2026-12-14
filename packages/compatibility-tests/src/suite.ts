@@ -244,7 +244,12 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
         jsonSchema: { type: "object" },
       });
       try {
-        const parsed = JSON.parse(res.content);
+        const cleaned = res.content
+          .trim()
+          .replace(/^```(?:json)?\s*/i, "")
+          .replace(/```$/, "")
+          .trim();
+        const parsed = JSON.parse(cleaned);
         return { passed: typeof parsed === "object" && parsed !== null, detail: res.content.slice(0, 80) };
       } catch {
         return { passed: false, detail: res.content.slice(0, 80) };
