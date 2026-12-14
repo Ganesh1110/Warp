@@ -1,0 +1,24 @@
+{
+  "name": "@code-agent/local-daemon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "bin": {
+    "code-agent-daemon": "src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@code-agent/agent-contracts": "*",
+    "@code-agent/compatibility-tests": "*",
+    "@code-agent/execution-runtime": "*",
+    "@code-agent/model-adapters": "*",
+    "@code-agent/permission-engine": "*",
+    "ws": "^8.18.0",
+    "zod": "^3.24.1"
+  }
+}

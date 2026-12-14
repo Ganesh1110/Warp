@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <title>Code Agent</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">Code Agent</div>
+      <div class="conn">
+        <span id="status-dot" class="dot"></span>
+        <input id="url" placeholder="ws://127.0.0.1:4319" />
+        <input id="token" type="password" placeholder="token" />
+        <button id="connect">Connect</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="sidebar">
+        <section>
+          <h2>Workspace</h2>
+          <input id="workspace-path" placeholder="/path/to/project" />
+          <button id="open-workspace">Open workspace</button>
+          <div id="workspace-info" class="muted"></div>
+        </section>
+
+        <section>
+          <h2>Agent</h2>
+          <label>Provider id <input id="provider-id" value="ollama" /></label>
+          <label>Model <input id="model" value="qwen2.5-coder" /></label>
+        </section>
+
+        <section>
+          <h2>Providers</h2>
+          <button id="list-providers">Refresh</button>
+          <ul id="providers" class="list"></ul>
+        </section>
+      </aside>
+
+      <section class="chat">
+        <div id="log" class="log"></div>
+        <div id="approval" class="approval hidden">
+          <span id="approval-reason"></span>
+          <button id="approve" class="ok">Approve</button>
+          <button id="deny" class="danger">Deny</button>
+        </div>
+        <form id="composer" class="composer">
+          <textarea id="message" placeholder="Describe the coding task…" rows="3"></textarea>
+          <div class="composer-actions">
+            <button type="submit" id="send">Send task</button>
+            <button type="button" id="cancel" class="danger">Cancel</button>
+          </div>
+        </form>
+      </section>
+
+      <aside class="activity">
+        <h2>Tool activity</h2>
+        <ul id="tools" class="list"></ul>
+        <h2>Terminal</h2>
+        <pre id="terminal"></pre>
+      </aside>
+    </main>
+
+    <script src="app.js"></script>
+  </body>
+</html>

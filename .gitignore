@@ -1,0 +1,15 @@
+node_modules/
+dist/
+build/
+out/
+*.log
+.env
+.env.*
+!.env.example
+data/
+*.sqlite
+*.sqlite-journal
+*.db
+.DS_Store
+coverage/
+.vscode-test/

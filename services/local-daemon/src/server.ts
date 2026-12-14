@@ -1,0 +1,254 @@
+import { createServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from "node:http";
+import { randomUUID } from "node:crypto";
+import { WebSocketServer, WebSocket } from "ws";
+import type { ProviderConfig } from "@code-agent/agent-contracts";
+import { ProviderRegistry } from "@code-agent/model-adapters";
+import { TOOL_DEFINITIONS } from "@code-agent/execution-runtime";
+import { DEFAULT_TESTS, runCompatibilitySuite } from "@code-agent/compatibility-tests";
+import { Database } from "./db.ts";
+import { WorkspaceManager } from "./workspace-manager.ts";
+import { AgentLoop } from "./agent-loop.ts";
+
+export interface ServerOptions {
+  port?: number;
+  host?: string;
+  dbPath?: string;
+  token?: string;
+  authDisabled?: boolean;
+  log?: (message: string) => void;
+}
+
+interface RpcRequest {
+  id?: string | number;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export class DaemonServer {
+  private readonly http: HttpServer;
+  private readonly wss: WebSocketServer;
+  private readonly clients = new Set<WebSocket>();
+  private readonly db: Database;
+  private readonly registry: ProviderRegistry;
+  private readonly workspaces = new WorkspaceManager();
+  private readonly agents: AgentLoop;
+  private readonly startedAt = Date.now();
+  readonly token: string;
+  private readonly authDisabled: boolean;
+  private readonly port: number;
+  private readonly host: string;
+  private readonly log: (message: string) => void;
+
+  constructor(options: ServerOptions = {}) {
+    this.port = options.port ?? Number(process.env.CODE_AGENT_PORT ?? 4319);
+    this.host = options.host ?? "127.0.0.1";
+    this.authDisabled = options.authDisabled ?? false;
+    this.token = options.token ?? process.env.CODE_AGENT_TOKEN ?? randomUUID();
+    this.log = options.log ?? ((m) => console.log(`[daemon] ${m}`));
+
+    this.db = new Database(options.dbPath ?? process.env.CODE_AGENT_DB ?? ":memory:");
+    this.registry = new ProviderRegistry({
+      resolve: async (ref) => this.resolveSecret(ref),
+    });
+    this.agents = new AgentLoop({
+      db: this.db,
+      getProvider: (id) => this.registry.get(id),
+      emit: (event) => this.broadcast({ kind: "event", event }),
+    });
+
+    this.http = createServer((req, res) => this.handleHttp(req, res));
+    this.wss = new WebSocketServer({ server: this.http });
+    this.wss.on("connection", (ws, req) => this.handleConnection(ws, req));
+  }
+
+  private async bootstrapFromDb(): Promise<void> {
+    for (const config of this.db.listProviders()) {
+      await this.registry.register(config);
+    }
+  }
+
+  async start(): Promise<{ port: number; host: string; token: string }> {
+    await this.bootstrapFromDb();
+    await new Promise<void>((resolvePromise) => this.http.listen(this.port, this.host, resolvePromise));
+    this.log(`listening on http://${this.host}:${this.port}`);
+    if (!this.authDisabled) this.log(`auth token: ${this.token}`);
+    return { port: this.port, host: this.host, token: this.token };
+  }
+
+  async stop(): Promise<void> {
+    for (const ws of this.clients) ws.close();
+    await new Promise<void>((resolvePromise) => this.wss.close(() => resolvePromise()));
+    await new Promise<void>((resolvePromise) => this.http.close(() => resolvePromise()));
+    this.db.close();
+  }
+
+  private resolveSecret(ref: string): string | undefined {
+    if (ref.startsWith("env:")) return process.env[ref.slice(4)];
+    if (ref.startsWith("secure-store:")) {
+      const name = ref.slice("secure-store:".length).replace(/[^a-zA-Z0-9]/g, "_").toUpperCase();
+      return process.env[`CODE_AGENT_SECRET_${name}`];
+    }
+    return process.env[ref];
+  }
+
+  private authorized(req: IncomingMessage): boolean {
+    if (this.authDisabled) return true;
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const queryToken = url.searchParams.get("token");
+    const header = req.headers.authorization;
+    const bearer = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
+    return queryToken === this.token || bearer === this.token;
+  }
+
+  private handleHttp(req: IncomingMessage, res: ServerResponse): void {
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    if (url.pathname === "/health") {
+      this.json(res, 200, { ok: true, uptimeMs: Date.now() - this.startedAt });
+      return;
+    }
+    if (url.pathname === "/status") {
+      if (!this.authorized(req)) {
+        this.json(res, 401, { error: "unauthorized" });
+        return;
+      }
+      this.json(res, 200, {
+        uptimeMs: Date.now() - this.startedAt,
+        workspaces: this.workspaces.list(),
+        providers: this.registry.list().map((p) => ({ id: p.config.id, kind: p.config.kind, label: p.config.label })),
+      });
+      return;
+    }
+    this.json(res, 404, { error: "not found" });
+  }
+
+  private json(res: ServerResponse, status: number, body: unknown): void {
+    const payload = JSON.stringify(body);
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(payload);
+  }
+
+  private handleConnection(ws: WebSocket, req: IncomingMessage): void {
+    if (!this.authorized(req)) {
+      ws.close(4001, "unauthorized");
+      return;
+    }
+    this.clients.add(ws);
+    ws.on("close", () => this.clients.delete(ws));
+    ws.on("message", (data) => {
+      void this.handleMessage(ws, data.toString());
+    });
+  }
+
+  private async handleMessage(ws: WebSocket, raw: string): Promise<void> {
+    let request: RpcRequest;
+    try {
+      request = JSON.parse(raw) as RpcRequest;
+    } catch {
+      ws.send(JSON.stringify({ error: { code: -32700, message: "Parse error" } }));
+      return;
+    }
+    try {
+      const result = await this.dispatch(request);
+      ws.send(JSON.stringify({ id: request.id ?? null, result }));
+    } catch (error) {
+      ws.send(
+        JSON.stringify({
+          id: request.id ?? null,
+          error: { code: -32000, message: error instanceof Error ? error.message : String(error) },
+        }),
+      );
+    }
+  }
+
+  private broadcast(message: { kind: "event"; event: unknown }): void {
+    const payload = JSON.stringify(message);
+    for (const client of this.clients) {
+      if (client.readyState === WebSocket.OPEN) client.send(payload);
+    }
+  }
+
+  async dispatch(request: RpcRequest): Promise<unknown> {
+    const params = request.params ?? {};
+    switch (request.method) {
+      case "ping":
+        return { ok: true, time: new Date().toISOString() };
+      case "status":
+        return {
+          uptimeMs: Date.now() - this.startedAt,
+          workspaces: this.workspaces.list(),
+          providers: this.registry.list().map((p) => ({ id: p.config.id, kind: p.config.kind, label: p.config.label })),
+        };
+      case "tools.list":
+        return TOOL_DEFINITIONS;
+      case "workspace.open": {
+        const workspace = await this.workspaces.open(String(params.path));
+        return workspace;
+      }
+      case "workspace.list":
+        return this.workspaces.list();
+      case "provider.register": {
+        const config = params.config as ProviderConfig;
+        if (!config?.id || !config.baseUrl || !config.kind) throw new Error("Invalid provider config");
+        this.db.upsertProvider(config);
+        await this.registry.register(config);
+        return { id: config.id };
+      }
+      case "provider.list":
+        return this.db.listProviders();
+      case "provider.health": {
+        if (typeof params.providerId === "string") {
+          return { [params.providerId]: await this.registry.require(params.providerId).healthCheck() };
+        }
+        return this.registry.healthCheckAll();
+      }
+      case "model.list": {
+        const provider = this.registry.require(String(params.providerId));
+        return provider.listModels();
+      }
+      case "compat.run": {
+        const providerId = String(params.providerId);
+        const model = String(params.model);
+        const provider = this.registry.require(providerId);
+        const report = await runCompatibilitySuite(provider, model, DEFAULT_TESTS);
+        this.db.recordCompatibilityRun({
+          providerId,
+          model,
+          score: report.score,
+          level: report.level,
+          report: JSON.stringify(report),
+        });
+        return report;
+      }
+      case "agent.start": {
+        const workspaceId = String(params.workspaceId);
+        const workspace = this.workspaces.require(workspaceId);
+        const sessionId = this.agents.start(
+          {
+            sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
+            workspaceId,
+            providerId: String(params.providerId),
+            model: String(params.model),
+            message: String(params.message),
+            maxSteps: typeof params.maxSteps === "number" ? params.maxSteps : undefined,
+          },
+          workspace,
+        );
+        return { sessionId };
+      }
+      case "agent.approve":
+        return {
+          ok: this.agents.approve(String(params.sessionId), String(params.callId), Boolean(params.approved)),
+        };
+      case "agent.cancel":
+        return { ok: this.agents.cancel(String(params.sessionId)) };
+      case "session.list":
+        return this.db.listSessions();
+      case "session.get": {
+        const id = String(params.sessionId);
+        return { session: this.db.getSession(id), messages: this.db.listMessages(id) };
+      }
+      default:
+        throw new Error(`Unknown method: ${request.method}`);
+    }
+  }
+}

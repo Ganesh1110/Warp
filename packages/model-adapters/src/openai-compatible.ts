@@ -1,0 +1,197 @@
+import type {
+  ChatChunk,
+  ChatMessage,
+  ChatOptions,
+  ChatResponse,
+  ModelCapabilities,
+  ModelDescriptor,
+  ModelToolCall,
+  ProviderConfig,
+} from "@code-agent/agent-contracts";
+import { BaseProvider, normalizeToolCalls, parseSse, toUsage } from "./base.ts";
+
+interface OpenAIMessage {
+  role: string;
+  content: string | null;
+  tool_call_id?: string;
+  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+}
+
+function toOpenAIMessages(messages: ChatMessage[]): OpenAIMessage[] {
+  return messages.map((m) => {
+    const base: OpenAIMessage = { role: m.role, content: m.content };
+    if (m.role === "tool" && m.toolCallId) base.tool_call_id = m.toolCallId;
+    if (m.toolCalls?.length) {
+      base.tool_calls = m.toolCalls.map((c) => ({
+        id: c.id,
+        type: "function",
+        function: { name: c.name, arguments: c.arguments },
+      }));
+      base.content = m.content ?? null;
+    }
+    return base;
+  });
+}
+
+export class OpenAICompatibleProvider extends BaseProvider {
+  constructor(config: ProviderConfig, apiKey?: string) {
+    super(config, apiKey);
+  }
+
+  private headers(): Record<string, string> {
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      ...(this.config.headers ?? {}),
+    };
+    if (this.apiKey) headers.authorization = `Bearer ${this.apiKey}`;
+    return headers;
+  }
+
+  async connect(): Promise<void> {
+    await this.healthCheck();
+  }
+
+  async healthCheck(): Promise<{ ok: boolean; detail?: string }> {
+    try {
+      const res = await fetch(this.joinUrl("/models"), { headers: this.headers() });
+      return { ok: res.ok, detail: res.ok ? undefined : `HTTP ${res.status}` };
+    } catch (error) {
+      return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async listModels(): Promise<ModelDescriptor[]> {
+    const res = await fetch(this.joinUrl("/models"), { headers: this.headers() });
+    if (!res.ok) throw new Error(`Failed to list models: HTTP ${res.status}`);
+    const body = (await res.json()) as { data?: { id: string }[] };
+    return (body.data ?? []).map((m) => ({
+      id: m.id,
+      providerId: this.config.id,
+      label: m.id,
+      contextLength: this.config.contextLength,
+    }));
+  }
+
+  async getCapabilities(model: string): Promise<ModelCapabilities> {
+    return {
+      chat: true,
+      streaming: true,
+      tools: true,
+      jsonMode: true,
+      vision: /vision|llava|vl/i.test(model),
+    };
+  }
+
+  async chat(messages: ChatMessage[], options: ChatOptions = {}): Promise<ChatResponse> {
+    const body = this.buildBody(messages, options, false);
+    const res = await fetch(this.joinUrl("/chat/completions"), {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(body),
+      signal: options.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`Chat failed: HTTP ${res.status} ${text.slice(0, 500)}`);
+    }
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: string | null; tool_calls?: unknown }; finish_reason?: string }[];
+      usage?: unknown;
+    };
+    const choice = json.choices?.[0];
+    return {
+      content: choice?.message?.content ?? "",
+      toolCalls: normalizeToolCalls(choice?.message?.tool_calls),
+      finishReason: mapFinish(choice?.finish_reason),
+      usage: toUsage(json.usage),
+    };
+  }
+
+  async *stream(messages: ChatMessage[], options: ChatOptions = {}): AsyncGenerator<ChatChunk> {
+    const body = this.buildBody(messages, options, true);
+    const res = await fetch(this.joinUrl("/chat/completions"), {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(body),
+      signal: options.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`Stream failed: HTTP ${res.status} ${text.slice(0, 500)}`);
+    }
+
+    const toolCalls: ModelToolCall[] = [];
+    for await (const payload of parseSse(res)) {
+      if (payload === "[DONE]") {
+        if (toolCalls.length) yield { delta: "", toolCalls, finishReason: "tool_calls" };
+        return;
+      }
+      let parsed: {
+        choices?: { delta?: { content?: string; tool_calls?: unknown }; finish_reason?: string }[];
+        usage?: unknown;
+      };
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        continue;
+      }
+      const delta = parsed.choices?.[0]?.delta;
+      const finish = parsed.choices?.[0]?.finish_reason;
+      if (delta?.content) {
+        yield { delta: delta.content };
+      }
+      if (delta?.tool_calls) {
+        for (const call of normalizeToolCalls(delta.tool_calls)) {
+          const existing = toolCalls.find((c) => c.id === call.id);
+          if (existing) {
+            existing.arguments += call.arguments;
+          } else {
+            toolCalls.push(call);
+          }
+        }
+      }
+      if (finish) {
+        yield {
+          delta: "",
+          toolCalls: toolCalls.length ? toolCalls : undefined,
+          finishReason: mapFinish(finish),
+          usage: toUsage(parsed.usage),
+        };
+      }
+    }
+  }
+
+  private buildBody(messages: ChatMessage[], options: ChatOptions, stream: boolean): Record<string, unknown> {
+    const body: Record<string, unknown> = {
+      model: options.model ?? this.defaultModel(),
+      messages: toOpenAIMessages(messages),
+      stream,
+      temperature: options.temperature ?? 0.2,
+      max_tokens: options.maxOutputTokens ?? this.config.maxOutputTokens,
+    };
+    if (options.tools?.length) {
+      body.tools = options.tools;
+      body.tool_choice = "auto";
+    }
+    if (options.jsonSchema) {
+      body.response_format = { type: "json_object" };
+    }
+    if (stream) {
+      body.stream_options = { include_usage: true };
+    }
+    return body;
+  }
+}
+
+function mapFinish(reason: string | undefined | null): ChatResponse["finishReason"] {
+  switch (reason) {
+    case "tool_calls":
+      return "tool_calls";
+    case "length":
+      return "length";
+    case "stop":
+      return "stop";
+    default:
+      return "stop";
+  }
+}

@@ -1,0 +1,305 @@
+import { randomUUID } from "node:crypto";
+import type { ChatMessage, DaemonEvent, ModelProvider, ToolCall, ToolName } from "@code-agent/agent-contracts";
+import { createExecutionRuntime, TOOL_DEFINITIONS, type ExecutionRuntime } from "@code-agent/execution-runtime";
+import type { ApprovalContext } from "@code-agent/execution-runtime";
+import type { Database } from "./db.ts";
+import type { Workspace } from "./workspace-manager.ts";
+
+export interface AgentDeps {
+  db: Database;
+  getProvider: (id: string) => ModelProvider | undefined;
+  emit: (event: DaemonEvent) => void;
+}
+
+export interface StartAgentInput {
+  sessionId?: string;
+  workspaceId: string;
+  providerId: string;
+  model: string;
+  message: string;
+  maxSteps?: number;
+}
+
+interface PendingApproval {
+  resolve: (approved: boolean) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface SessionState {
+  id: string;
+  workspace: Workspace;
+  providerId: string;
+  model: string;
+  messages: ChatMessage[];
+  status: "idle" | "running" | "awaiting_approval" | "completed" | "failed" | "cancelled";
+  abort: AbortController;
+  runtime: ExecutionRuntime;
+  pendingApprovals: Map<string, PendingApproval>;
+}
+
+const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
+
+const MODEL_TOOLS = TOOL_DEFINITIONS.map((t) => ({
+  type: "function",
+  function: { name: t.name, description: t.description, parameters: t.parameters },
+}));
+
+function systemPrompt(workspace: Workspace): string {
+  return [
+    "You are Code Agent, an autonomous coding assistant operating inside a developer's local workspace.",
+    `Workspace root: ${workspace.path}`,
+    "",
+    "Operating rules:",
+    "- Use the provided tools to inspect and modify the workspace. Never claim an action succeeded unless a tool confirms it.",
+    "- Prefer search_code and read_file before editing. Use apply_patch for targeted edits.",
+    "- All file paths are relative to the workspace root.",
+    "- Destructive or privileged actions require user approval and may be denied.",
+    "- When a task is complete, verify with run_tests or run_build where applicable, then give a concise summary.",
+  ].join("\n");
+}
+
+export class AgentLoop {
+  private readonly sessions = new Map<string, SessionState>();
+
+  constructor(private readonly deps: AgentDeps) {}
+
+  start(input: StartAgentInput, workspace: Workspace): string {
+    const provider = this.deps.getProvider(input.providerId);
+    if (!provider) throw new Error(`Provider not registered: ${input.providerId}`);
+
+    let sessionId = input.sessionId;
+    let session = sessionId ? this.sessions.get(sessionId) : undefined;
+    if (sessionId && !session) {
+      const row = this.deps.db.getSession(sessionId);
+      if (!row) throw new Error(`Unknown session: ${sessionId}`);
+      const history = this.deps.db.listMessages(sessionId).map((m) => ({
+        role: m.role as ChatMessage["role"],
+        content: m.content,
+        toolCallId: m.tool_call_id ?? undefined,
+        name: m.name ?? undefined,
+      }));
+      session = this.createSessionState({
+        id: sessionId,
+        workspace,
+        providerId: input.providerId,
+        model: input.model,
+        messages: [{ role: "system", content: systemPrompt(workspace) }, ...history],
+      });
+    }
+
+    if (!session) {
+      const row = this.deps.db.createSession({
+        workspaceId: workspace.id,
+        title: input.message.slice(0, 60),
+        providerId: input.providerId,
+        model: input.model,
+      });
+      sessionId = row.id;
+      session = this.createSessionState({
+        id: row.id,
+        workspace,
+        providerId: input.providerId,
+        model: input.model,
+        messages: [{ role: "system", content: systemPrompt(workspace) }],
+      });
+    }
+
+    session.status = "running";
+    session.abort = new AbortController();
+    this.deps.db.updateSessionStatus(session.id, "running");
+    const userMessage: ChatMessage = { role: "user", content: input.message };
+    session.messages.push(userMessage);
+    this.deps.db.appendMessage({ sessionId: session.id, role: "user", content: input.message });
+
+    this.deps.emit({ event: "agent.started", sessionId: session.id });
+    void this.run(session, input.maxSteps ?? 25);
+    return session.id;
+  }
+
+  private createSessionState(input: Omit<SessionState, "status" | "abort" | "runtime" | "pendingApprovals">): SessionState {
+    const runtime = createExecutionRuntime({
+      workspaceRoot: input.workspace.path,
+      workspaceId: input.workspace.id,
+      onOutput: (sessionId, processId, output) => {
+        this.deps.emit({
+          event: "terminal.output",
+          sessionId,
+          processId,
+          chunk: output.chunk,
+          sequence: output.sequence,
+        });
+      },
+      approval: (ctx) => this.requestApproval(input.id, ctx),
+    });
+    const session: SessionState = {
+      ...input,
+      status: "idle",
+      abort: new AbortController(),
+      runtime,
+      pendingApprovals: new Map(),
+    };
+    this.sessions.set(input.id, session);
+    return session;
+  }
+
+  private async run(session: SessionState, maxSteps: number): Promise<void> {
+    try {
+      for (let step = 0; step < maxSteps; step += 1) {
+        if (session.status === "cancelled") break;
+        const provider = this.deps.getProvider(session.providerId);
+        if (!provider) throw new Error(`Provider not registered: ${session.providerId}`);
+
+        const response = await provider.chat(session.messages, {
+          model: session.model,
+          tools: MODEL_TOOLS,
+          maxOutputTokens: 8192,
+          signal: session.abort.signal,
+        });
+
+        if (response.content.trim().length) {
+          this.deps.emit({ event: "agent.output.delta", sessionId: session.id, text: response.content });
+        }
+
+        if (!response.toolCalls.length) {
+          session.messages.push({ role: "assistant", content: response.content });
+          this.deps.db.appendMessage({ sessionId: session.id, role: "assistant", content: response.content });
+          this.finish(session, "completed", response.content || "Task complete.");
+          return;
+        }
+
+        session.messages.push({ role: "assistant", content: response.content, toolCalls: response.toolCalls });
+        this.deps.db.appendMessage({ sessionId: session.id, role: "assistant", content: response.content });
+
+        for (const call of response.toolCalls) {
+          if ((session.status as SessionState["status"]) === "cancelled") break;
+          const result = await this.executeTool(session, call);
+          session.messages.push({
+            role: "tool",
+            content: JSON.stringify(result),
+            toolCallId: call.id,
+            name: call.name,
+          });
+          this.deps.db.appendMessage({
+            sessionId: session.id,
+            role: "tool",
+            content: JSON.stringify(result),
+            toolCallId: call.id,
+            name: call.name,
+          });
+        }
+      }
+      this.finish(session, "failed", `Reached maximum of ${maxSteps} steps without completing.`);
+    } catch (error) {
+      if ((session.status as SessionState["status"]) === "cancelled") {
+        this.finish(session, "cancelled", "Task cancelled.");
+        return;
+      }
+      this.finish(session, "failed", error instanceof Error ? error.message : String(error));
+    } finally {
+      session.runtime.processManager.stopAll();
+    }
+  }
+
+  private async executeTool(session: SessionState, call: { id: string; name: string; arguments: string }) {
+    let args: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(call.arguments || "{}");
+      if (parsed && typeof parsed === "object") args = parsed as Record<string, unknown>;
+    } catch {
+      args = {};
+    }
+
+    const toolCall: ToolCall = { id: call.id, tool: call.name as ToolName, arguments: args };
+    this.deps.emit({
+      event: "agent.tool.started",
+      sessionId: session.id,
+      callId: call.id,
+      tool: call.name,
+      arguments: args,
+    });
+
+    const result = await session.runtime.executor.execute(toolCall, {
+      sessionId: session.id,
+      workspaceId: session.workspace.id,
+    });
+
+    this.deps.emit({
+      event: "agent.tool.finished",
+      sessionId: session.id,
+      callId: call.id,
+      tool: call.name,
+      status: result.status,
+      durationMs: result.durationMs,
+      result,
+    });
+
+    this.deps.db.recordToolCall({
+      id: call.id,
+      sessionId: session.id,
+      tool: call.name,
+      args: call.arguments,
+      status: result.status,
+      durationMs: result.durationMs,
+      result: JSON.stringify(result).slice(0, 4000),
+    });
+
+    return result;
+  }
+
+  private requestApproval(sessionId: string, ctx: ApprovalContext): Promise<boolean> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.status === "cancelled") return Promise.resolve(false);
+    session.status = "awaiting_approval";
+    this.deps.db.updateSessionStatus(sessionId, "awaiting_approval");
+    this.deps.emit({
+      event: "agent.awaiting_approval",
+      sessionId,
+      callId: ctx.callId,
+      reason: ctx.reason,
+    });
+    return new Promise<boolean>((resolvePromise) => {
+      const timer = setTimeout(() => {
+        session.pendingApprovals.delete(ctx.callId);
+        session.status = "running";
+        resolvePromise(false);
+      }, APPROVAL_TIMEOUT_MS);
+      session.pendingApprovals.set(ctx.callId, { resolve: resolvePromise, timer });
+    });
+  }
+
+  approve(sessionId: string, callId: string, approved: boolean): boolean {
+    const session = this.sessions.get(sessionId);
+    const pending = session?.pendingApprovals.get(callId);
+    if (!session || !pending) return false;
+    clearTimeout(pending.timer);
+    session.pendingApprovals.delete(callId);
+    session.status = approved ? "running" : session.status;
+    pending.resolve(approved);
+    return true;
+  }
+
+  cancel(sessionId: string): boolean {
+    const session = this.sessions.get(sessionId);
+    if (!session) return false;
+    session.status = "cancelled";
+    session.abort.abort();
+    for (const [, pending] of session.pendingApprovals) {
+      clearTimeout(pending.timer);
+      pending.resolve(false);
+    }
+    session.pendingApprovals.clear();
+    session.runtime.processManager.stopAll();
+    this.deps.emit({ event: "agent.completed", sessionId, summary: "Task cancelled." });
+    return true;
+  }
+
+  private finish(session: SessionState, status: SessionState["status"], summary: string): void {
+    session.status = status;
+    this.deps.db.updateSessionStatus(session.id, status);
+    if (status === "failed") {
+      this.deps.emit({ event: "agent.error", sessionId: session.id, message: summary });
+    } else if (status !== "cancelled") {
+      this.deps.emit({ event: "agent.completed", sessionId: session.id, summary });
+    }
+  }
+}

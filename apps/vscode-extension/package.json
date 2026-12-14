@@ -1,0 +1,58 @@
+{
+  "name": "@code-agent/vscode-extension",
+  "displayName": "Code Agent",
+  "description": "Local-first, model-independent AI coding assistant",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "code-agent",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./out/extension.js",
+  "activationEvents": ["onCommand:codeAgent.connect"],
+  "contributes": {
+    "commands": [
+      { "command": "codeAgent.connect", "title": "Code Agent: Connect to Daemon" },
+      { "command": "codeAgent.openWorkspace", "title": "Code Agent: Open Current Workspace" },
+      { "command": "codeAgent.runTask", "title": "Code Agent: Run Task" },
+      { "command": "codeAgent.cancel", "title": "Code Agent: Cancel Task" }
+    ],
+    "configuration": {
+      "title": "Code Agent",
+      "properties": {
+        "codeAgent.daemonUrl": {
+          "type": "string",
+          "default": "ws://127.0.0.1:4319",
+          "description": "WebSocket URL of the local Code Agent daemon."
+        },
+        "codeAgent.token": {
+          "type": "string",
+          "default": "",
+          "description": "Daemon authentication token."
+        },
+        "codeAgent.providerId": {
+          "type": "string",
+          "default": "ollama",
+          "description": "Provider id to use for agent tasks."
+        },
+        "codeAgent.model": {
+          "type": "string",
+          "default": "qwen2.5-coder",
+          "description": "Model to use for agent tasks."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p tsconfig.json",
+    "watch": "tsc -w -p tsconfig.json"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.85.0",
+    "@types/ws": "^8.5.13",
+    "typescript": "^5.7.2"
+  }
+}

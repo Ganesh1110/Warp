@@ -1,0 +1,14 @@
+{
+  "name": "@code-agent/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Electron desktop interface for Code Agent",
+  "main": "main/index.cjs",
+  "scripts": {
+    "start": "electron .",
+    "start:inspect": "electron . --inspect=9229"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}
