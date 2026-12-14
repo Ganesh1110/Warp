@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from "node:http";
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import type { ProviderConfig } from "@code-agent/agent-contracts";
 import { ProviderRegistry } from "@code-agent/model-adapters";
@@ -36,6 +38,8 @@ export class DaemonServer {
   private readonly indexer: ProjectIndexer;
   private readonly retriever: HybridRetriever;
   private readonly startedAt = Date.now();
+  private readonly secretsPath: string | null;
+  private readonly localSecrets = new Map<string, string>();
   readonly token: string;
   private readonly authDisabled: boolean;
   private readonly port: number;
@@ -49,7 +53,10 @@ export class DaemonServer {
     this.token = options.token ?? process.env.CODE_AGENT_TOKEN ?? randomUUID();
     this.log = options.log ?? ((m) => console.log(`[daemon] ${m}`));
 
-    this.db = new Database(options.dbPath ?? process.env.CODE_AGENT_DB ?? ":memory:");
+    const dbPath = options.dbPath ?? process.env.CODE_AGENT_DB ?? ":memory:";
+    this.secretsPath = dbPath !== ":memory:" ? join(dirname(dbPath), "secrets.json") : null;
+    this.loadLocalSecrets();
+    this.db = new Database(dbPath);
     this.indexer = new ProjectIndexer(this.db);
     this.retriever = new HybridRetriever(this.db);
     this.registry = new ProviderRegistry({
@@ -87,13 +94,39 @@ export class DaemonServer {
     this.db.close();
   }
 
+  private loadLocalSecrets(): void {
+    if (!this.secretsPath || !existsSync(this.secretsPath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.secretsPath, "utf8")) as Record<string, string>;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "string" && v) this.localSecrets.set(k, v);
+      }
+    } catch {
+      // Ignore malformed local secrets file
+    }
+  }
+
+  private saveLocalSecret(keyName: string, value: string): void {
+    this.localSecrets.set(keyName, value);
+    process.env[keyName] = value;
+    if (!this.secretsPath) return;
+    try {
+      mkdirSync(dirname(this.secretsPath), { recursive: true });
+      const obj = Object.fromEntries(this.localSecrets.entries());
+      writeFileSync(this.secretsPath, JSON.stringify(obj, null, 2), { mode: 0o600 });
+    } catch {
+      // Non-fatal
+    }
+  }
+
   private resolveSecret(ref: string): string | undefined {
     if (ref.startsWith("env:")) return process.env[ref.slice(4)];
     if (ref.startsWith("secure-store:")) {
       const name = ref.slice("secure-store:".length).replace(/[^a-zA-Z0-9]/g, "_").toUpperCase();
-      return process.env[`CODE_AGENT_SECRET_${name}`];
+      const envKey = `CODE_AGENT_SECRET_${name}`;
+      return process.env[envKey] ?? this.localSecrets.get(envKey);
     }
-    return process.env[ref];
+    return process.env[ref] ?? this.localSecrets.get(ref);
   }
 
   private authorized(req: IncomingMessage): boolean {
@@ -315,8 +348,18 @@ export class DaemonServer {
           typeof params.limit === "number" ? params.limit : 10,
         );
       case "provider.register": {
-        const config = params.config as ProviderConfig;
-        if (!config?.id || !config.baseUrl || !config.kind) throw new Error("Invalid provider config");
+        const rawConfig = params.config as ProviderConfig;
+        if (!rawConfig?.id || !rawConfig.baseUrl || !rawConfig.kind) throw new Error("Invalid provider config");
+        const apiKey = typeof params.apiKey === "string" ? params.apiKey.trim() : "";
+        const config: ProviderConfig = { ...rawConfig };
+        if (apiKey) {
+          const ref = config.apiKeyRef || `secure-store:${config.id}`;
+          config.apiKeyRef = ref;
+          const name = ref.startsWith("secure-store:")
+            ? `CODE_AGENT_SECRET_${ref.slice("secure-store:".length).replace(/[^a-zA-Z0-9]/g, "_").toUpperCase()}`
+            : ref;
+          this.saveLocalSecret(name, apiKey);
+        }
         this.db.upsertProvider(config);
         await this.registry.register(config);
         return { id: config.id };

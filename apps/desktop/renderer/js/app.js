@@ -16,6 +16,7 @@
     $("terminalCloseBtn").innerHTML = Icons.close(13);
     $("closeRightBtn").innerHTML = Icons.close(14);
     $("closeSettingsBtn").innerHTML = Icons.close(14);
+    $("closeAddProviderBtn").innerHTML = Icons.close(14);
 
     const railMap = {
       chat: Icons.chat(17),
@@ -689,6 +690,35 @@
         `
         : "";
 
+    const approvalsHtml = state.pendingApprovals
+      .map((a, idx) => {
+        const tool = state.toolCalls.get(a.callId);
+        return `
+          <div class="inline-approval-card" data-inline-approval="${idx}">
+            <div class="inline-approval-header">
+              <div class="inline-approval-header-left">
+                ${Icons.shield(14)}
+                <span>Approval Required${tool ? ` · ${escapeHtml(tool.tool)}` : ""}</span>
+              </div>
+              <span class="status-badge awaiting_approval">Awaiting Approval</span>
+            </div>
+            <div class="inline-approval-body">
+              <div>${escapeHtml(a.reason || "An operation requires your approval.")}</div>
+              ${
+                tool
+                  ? `<pre class="tool-pre">${escapeHtml(JSON.stringify(tool.arguments || {}, null, 2))}</pre>`
+                  : ""
+              }
+            </div>
+            <div class="inline-approval-footer">
+              <button type="button" class="btn-secondary-sm" data-inline-reject="${idx}" style="height:26px;">Reject</button>
+              <button type="button" class="btn-primary-sm" data-inline-approve="${idx}" style="height:26px;">Approve</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
     stream.innerHTML =
       state.timeline
         .map((item) => {
@@ -762,7 +792,15 @@
           </article>
         `;
       })
-      .join("") + thinkingHtml;
+      .join("") + approvalsHtml + thinkingHtml;
+
+    stream.querySelectorAll("[data-inline-approve]").forEach((btn) => {
+      btn.addEventListener("click", () => resolveApproval(Number(btn.dataset.inlineApprove), true));
+    });
+
+    stream.querySelectorAll("[data-inline-reject]").forEach((btn) => {
+      btn.addEventListener("click", () => resolveApproval(Number(btn.dataset.inlineReject), false));
+    });
 
     stream.querySelectorAll("[data-toggle-thought]").forEach((hdr) => {
       hdr.addEventListener("click", () => {
@@ -1285,11 +1323,11 @@
           reason: ev.reason,
           receivedAt: Date.now(),
         });
-        showNextApprovalModal();
         renderChrome();
         renderChatStream();
         renderRightPanel();
         if (state.sidebarSection === "approvals") renderSidebar();
+        if (state.viewMode === "control") renderControlCenter();
         break;
       }
 
@@ -2298,7 +2336,81 @@
     });
   }
 
-  // ── 3. Model Intelligence Panel ───────────────────────────────────────────
+  // ── 3. Model Intelligence Panel & Provider Registration ───────────────────
+  const PROVIDER_PRESETS = {
+    gemini: {
+      id: "gemini",
+      label: "Google Gemini",
+      kind: "openai-compatible",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      model: "gemini-2.5-flash",
+    },
+    nvidia: {
+      id: "nvidia",
+      label: "NVIDIA NIM",
+      kind: "openai-compatible",
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+      model: "meta/llama-3.1-70b-instruct",
+    },
+    openai: {
+      id: "openai",
+      label: "OpenAI",
+      kind: "openai-compatible",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+    },
+    groq: {
+      id: "groq",
+      label: "Groq",
+      kind: "openai-compatible",
+      baseUrl: "https://api.groq.com/openai/v1",
+      model: "llama-3.3-70b-versatile",
+    },
+    infospica: {
+      id: "infospica",
+      label: "InfoSpica",
+      kind: "infospica",
+      baseUrl: "https://chatbot.infospica.in/v1",
+      model: "gemma-4-12b-it",
+    },
+    ollama: {
+      id: "ollama",
+      label: "Ollama (Local)",
+      kind: "ollama",
+      baseUrl: "http://127.0.0.1:11434",
+      model: "qwen2.5-coder",
+    },
+    custom: {
+      id: "custom-provider",
+      label: "Custom Provider",
+      kind: "openai-compatible",
+      baseUrl: "https://api.example.com/v1",
+      model: "",
+    },
+  };
+
+  function openAddProviderModal() {
+    $("provPresetSelect").value = "gemini";
+    applyProviderPreset("gemini");
+    $("provApiKeyInput").value = "";
+    $("addProviderModal").classList.remove("hidden");
+    $("provApiKeyInput").focus();
+  }
+
+  function closeAddProviderModal() {
+    $("addProviderModal").classList.add("hidden");
+  }
+
+  function applyProviderPreset(key) {
+    const p = PROVIDER_PRESETS[key];
+    if (!p) return;
+    $("provIdInput").value = p.id;
+    $("provLabelInput").value = p.label;
+    $("provKindSelect").value = p.kind;
+    $("provBaseUrlInput").value = p.baseUrl;
+    $("provModelInput").value = p.model;
+  }
+
   function isLocalProviderKind(kind) {
     return ["ollama", "lmstudio", "llamacpp", "vllm"].includes(String(kind || "").toLowerCase());
   }
@@ -2471,6 +2583,46 @@
         renderChangesReview();
       }
     });
+    $("modelsAddProviderBtn").addEventListener("click", openAddProviderModal);
+    $("closeAddProviderBtn").addEventListener("click", closeAddProviderModal);
+    $("cancelAddProviderBtn").addEventListener("click", closeAddProviderModal);
+    $("addProviderModal").addEventListener("click", (e) => {
+      if (e.target === $("addProviderModal")) closeAddProviderModal();
+    });
+    $("provPresetSelect").addEventListener("change", (e) => applyProviderPreset(e.target.value));
+    $("saveAddProviderBtn").addEventListener("click", async () => {
+      const id = $("provIdInput").value.trim();
+      const label = $("provLabelInput").value.trim() || id;
+      const kind = $("provKindSelect").value;
+      const baseUrl = $("provBaseUrlInput").value.trim();
+      const model = $("provModelInput").value.trim();
+      const apiKey = $("provApiKeyInput").value.trim();
+      if (!id || !baseUrl || !kind) {
+        toast("Provider ID, Kind, and Base URL are required", "warn");
+        return;
+      }
+      const config = {
+        id,
+        kind,
+        label,
+        baseUrl,
+        ...(model ? { model } : {}),
+        ...(apiKey ? { apiKeyRef: `secure-store:${id}` } : {}),
+      };
+      try {
+        await rpc.call("provider.register", { config, apiKey: apiKey || undefined });
+        state.activeProviderId = id;
+        if (model) state.activeModelId = model;
+        storage.set("activeProviderId", id);
+        if (model) storage.set("activeModelId", model);
+        closeAddProviderModal();
+        await syncInitialDaemonData();
+        renderModelIntelligence();
+        toast(`Saved provider: ${label}`, "ok");
+      } catch (err) {
+        toast(`Failed to save provider: ${err.message}`, "error");
+      }
+    });
     $("modelsRefreshBtn").addEventListener("click", async () => {
       if (state.connectionStatus !== "connected") {
         try {
@@ -2609,7 +2761,17 @@
     });
 
     // Approval buttons
-    $("topbarApprovalBtn").addEventListener("click", showNextApprovalModal);
+    $("topbarApprovalBtn").addEventListener("click", () => {
+      if (state.viewMode !== "agent" && state.viewMode !== "split") {
+        setViewMode("agent");
+      }
+      const card = document.querySelector(".inline-approval-card");
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "center" });
+      } else {
+        showNextApprovalModal();
+      }
+    });
     $("approvalApproveBtn").addEventListener("click", () => resolveApproval(0, true));
     $("approvalRejectBtn").addEventListener("click", () => resolveApproval(0, false));
 

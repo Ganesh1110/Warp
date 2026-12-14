@@ -231,7 +231,8 @@
                   <span style="font-weight: var(--fw-semibold);">Model Intelligence Panel</span>
                   <span class="pill-meta">Local &amp; Hosted Providers</span>
                 </div>
-                <div class="pane-subheader-right">
+                <div class="pane-subheader-right" style="display:flex; gap:6px;">
+                  <button type="button" class="btn-primary-sm" id="modelsAddProviderBtn" style="height:24px; padding:0 10px; font-size:11px;">+ Add Provider / API Key</button>
                   <button type="button" class="btn-secondary-sm" id="modelsRefreshBtn" style="height:24px; padding:0 8px; font-size:11px;">Refresh Health &amp; Models</button>
                 </div>
               </div>
@@ -364,6 +365,70 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn-secondary-sm" id="closeSettingsFooterBtn">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Add Provider / API Key Modal -->
+    <div class="modal-overlay hidden" id="addProviderModal" role="dialog" aria-modal="true" aria-labelledby="addProviderTitle">
+      <div class="modal-card" style="max-width: 500px;">
+        <div class="modal-header">
+          <span id="addProviderTitle">Add Model Provider &amp; API Key</span>
+          <button type="button" class="icon-btn" id="closeAddProviderBtn" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="field-group">
+            <label class="field-label" for="provPresetSelect">Provider Preset</label>
+            <select class="input-sm" id="provPresetSelect">
+              <option value="gemini">Google Gemini (API Key)</option>
+              <option value="nvidia">NVIDIA NIM (API Key)</option>
+              <option value="openai">OpenAI (API Key)</option>
+              <option value="groq">Groq (API Key)</option>
+              <option value="infospica">InfoSpica Hosted</option>
+              <option value="ollama">Ollama (Local)</option>
+              <option value="custom">Custom OpenAI-Compatible</option>
+            </select>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <div class="field-group">
+              <label class="field-label" for="provIdInput">Provider ID</label>
+              <input type="text" class="input-sm mono" id="provIdInput" value="gemini" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="provLabelInput">Display Name</label>
+              <input type="text" class="input-sm" id="provLabelInput" value="Google Gemini" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="provBaseUrlInput">Base URL</label>
+            <input type="text" class="input-sm mono" id="provBaseUrlInput" value="https://generativelanguage.googleapis.com/v1beta/openai" />
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <div class="field-group">
+              <label class="field-label" for="provKindSelect">Adapter Kind</label>
+              <select class="input-sm" id="provKindSelect">
+                <option value="openai-compatible">openai-compatible</option>
+                <option value="ollama">ollama</option>
+                <option value="infospica">infospica</option>
+                <option value="lmstudio">lmstudio</option>
+                <option value="vllm">vllm</option>
+                <option value="llamacpp">llamacpp</option>
+                <option value="custom">custom</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="provModelInput">Default Model</label>
+              <input type="text" class="input-sm mono" id="provModelInput" value="gemini-2.5-flash" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="provApiKeyInput">API Key (stored locally in 0600 secret store, never in config)</label>
+            <input type="password" class="input-sm mono" id="provApiKeyInput" placeholder="Paste Gemini, NVIDIA, OpenAI, or provider API key..." />
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary-sm" id="cancelAddProviderBtn">Cancel</button>
+          <button type="button" class="btn-primary-sm" id="saveAddProviderBtn">Save Provider</button>
         </div>
       </div>
     </div>
