@@ -6,34 +6,34 @@
  */
 
 :root {
-  /* ── Surfaces (Dark) ── */
-  --bg-base: #0b0d12;
-  --bg-surface: #10131a;
-  --bg-elevated: #151923;
-  --bg-overlay: #1a1f2c;
-  --bg-hover: rgba(255, 255, 255, 0.045);
-  --bg-active: rgba(255, 255, 255, 0.08);
-  --bg-input: #0d1017;
-  --bg-code: #0c0e14;
+  /* ── Surfaces (Antigravity Dark Slate) ── */
+  --bg-base: #0d0f14;
+  --bg-surface: #12151c;
+  --bg-elevated: #171b24;
+  --bg-overlay: #1d222d;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-input: #101319;
+  --bg-code: #0b0d12;
 
   /* ── Borders & Dividers ── */
-  --border-subtle: #1d2230;
-  --border-default: #262c3d;
-  --border-strong: #353d54;
-  --border-focus: #6e56cf;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --border-focus: #5b8def;
 
   /* ── Typography Colors ── */
-  --text-primary: #e6e8ef;
-  --text-secondary: #9aa1b4;
-  --text-muted: #676e84;
-  --text-inverse: #0b0d12;
+  --text-primary: #eceef4;
+  --text-secondary: #9aa2b2;
+  --text-muted: #687082;
+  --text-inverse: #0d0f14;
 
-  /* ── Accent (Kiro-inspired violet + crisp teal) ── */
-  --accent-primary: #7c5cff;
-  --accent-primary-hover: #8f73ff;
-  --accent-primary-muted: rgba(124, 92, 255, 0.14);
-  --accent-secondary: #14b8a6;
-  --accent-secondary-muted: rgba(20, 184, 166, 0.14);
+  /* ── Accent (Antigravity Blue-Indigo + Teal) ── */
+  --accent-primary: #5b8def;
+  --accent-primary-hover: #709df5;
+  --accent-primary-muted: rgba(91, 141, 239, 0.15);
+  --accent-secondary: #2dd4bf;
+  --accent-secondary-muted: rgba(45, 212, 191, 0.14);
 
   /* ── Semantic Status ── */
   --status-ok: #22c55e;

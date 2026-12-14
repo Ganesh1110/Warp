@@ -750,18 +750,20 @@ a {
 }
 
 .msg-body {
-  padding: var(--sp-3) var(--sp-4);
+  padding: 2px 0;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  border: none;
+  background: transparent;
   font-size: var(--fs-13);
-  line-height: 1.6;
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
 
 .msg.user .msg-body {
+  padding: var(--sp-3) var(--sp-4);
   background: var(--bg-elevated);
-  border-color: var(--border-default);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
 }
 
 .msg.error .msg-body {
@@ -992,16 +994,18 @@ a {
   margin: 0 auto;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
+  border-radius: 12px;
   padding: var(--sp-2) var(--sp-3);
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
-  transition: border-color var(--ease-fast);
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--ease-fast), box-shadow var(--ease-fast);
 }
 
 .composer-box:focus-within {
   border-color: var(--border-focus);
+  box-shadow: 0 0 0 1px var(--accent-primary-muted);
 }
 
 .composer-context-row {
