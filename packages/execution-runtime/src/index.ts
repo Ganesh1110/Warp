@@ -3,6 +3,7 @@ export * from "./process-manager.ts";
 export * from "./file-tools.ts";
 export * from "./git-manager.ts";
 export * from "./tool-registry.ts";
+export * from "./argument-normalizer.ts";
 export * from "./tool-executor.ts";
 
 import { ChildProcessSpawner } from "./pty.ts";

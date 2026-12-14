@@ -13,10 +13,52 @@ interface Pending {
   reject: (e: Error) => void;
 }
 
+interface AgentEvent {
+  event: string;
+  sessionId?: string;
+  callId?: string;
+  reason?: string;
+  text?: string;
+  summary?: string;
+  message?: string;
+  tool?: string;
+  status?: string;
+  chunk?: string;
+  arguments?: unknown;
+  durationMs?: number;
+}
+
+function printEvent(event: AgentEvent): void {
+  switch (event.event) {
+    case "agent.output.delta":
+      process.stdout.write(String(event.text ?? ""));
+      break;
+    case "agent.tool.started":
+      process.stdout.write(`\n[tool] ${event.tool} ${JSON.stringify(event.arguments).slice(0, 140)}\n`);
+      break;
+    case "agent.tool.finished":
+      process.stdout.write(`[tool] ${event.tool} -> ${event.status} (${event.durationMs}ms)\n`);
+      break;
+    case "terminal.output":
+      process.stdout.write(String(event.chunk ?? ""));
+      break;
+    case "agent.awaiting_approval":
+      process.stdout.write(`\n[approval required] ${event.reason}\n`);
+      break;
+    case "agent.completed":
+      process.stdout.write(`\n[done] ${event.summary}\n`);
+      break;
+    case "agent.error":
+      process.stdout.write(`\n[error] ${event.message}\n`);
+      break;
+  }
+}
+
 class Client {
   private ws!: WebSocket;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
+  onEvent: (event: AgentEvent) => void = printEvent;
 
   connect(): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -28,7 +70,7 @@ class Client {
       this.ws.on("message", (data) => {
         const payload = JSON.parse(data.toString());
         if (payload.kind === "event") {
-          onEvent(payload.event);
+          this.onEvent(payload.event as AgentEvent);
           return;
         }
         if (typeof payload.id === "number" && this.pending.has(payload.id)) {
@@ -54,30 +96,40 @@ class Client {
   }
 }
 
-function onEvent(event: { event: string; [k: string]: unknown }): void {
-  switch (event.event) {
-    case "agent.output.delta":
-      process.stdout.write(String(event.text ?? ""));
-      break;
-    case "agent.tool.started":
-      process.stdout.write(`\n[tool] ${event.tool} ${JSON.stringify(event.arguments).slice(0, 100)}\n`);
-      break;
-    case "agent.tool.finished":
-      process.stdout.write(`[tool] ${event.tool} -> ${event.status} (${event.durationMs}ms)\n`);
-      break;
-    case "terminal.output":
-      process.stdout.write(String(event.chunk ?? ""));
-      break;
-    case "agent.awaiting_approval":
-      process.stdout.write(`\n[approval required] ${event.reason} (call ${event.callId})\n`);
-      break;
-    case "agent.completed":
-      process.stdout.write(`\n[done] ${event.summary}\n`);
-      break;
-    case "agent.error":
-      process.stdout.write(`\n[error] ${event.message}\n`);
-      break;
-  }
+async function runTask(client: Client, message: string): Promise<void> {
+  const workspacePath = arg("workspace") ?? process.cwd();
+  const providerId = arg("provider") ?? "ollama";
+  const model = arg("model") ?? "qwen2.5-coder";
+  const autoApprove = process.argv.includes("--yes") || process.argv.includes("-y");
+
+  let resolveDone: () => void = () => {};
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+
+  client.onEvent = (event) => {
+    printEvent(event);
+    if (event.event === "agent.awaiting_approval" && event.sessionId && event.callId) {
+      if (autoApprove) {
+        void client
+          .request("agent.approve", { sessionId: event.sessionId, callId: event.callId, approved: true })
+          .then(() => process.stdout.write("[auto-approved]\n"))
+          .catch((e) => process.stdout.write(`[approve failed] ${e.message}\n`));
+      } else {
+        process.stdout.write(
+          `\nApprove: code-agent approve --session ${event.sessionId} --call ${event.callId}\n` +
+            `Deny:    code-agent approve --session ${event.sessionId} --call ${event.callId} --deny\n`,
+        );
+      }
+    }
+    if (event.event === "agent.completed" || event.event === "agent.error") resolveDone();
+  };
+
+  const ws = (await client.request("workspace.open", { path: workspacePath })) as { id: string };
+  await client.request("agent.start", { workspaceId: ws.id, providerId, model, message });
+
+  const timeout = new Promise<void>((resolve) => setTimeout(resolve, 15 * 60 * 1000));
+  await Promise.race([done, timeout]);
 }
 
 async function main(): Promise<void> {
@@ -110,36 +162,26 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(report, null, 2));
         break;
       }
+      case "approve": {
+        const sessionId = arg("session");
+        const callId = arg("call");
+        if (!sessionId || !callId) throw new Error("--session and --call are required");
+        const approved = !process.argv.includes("--deny");
+        console.log(await client.request("agent.approve", { sessionId, callId, approved }));
+        break;
+      }
       case "task": {
         const message = process.argv[3];
-        const workspacePath = arg("workspace") ?? process.cwd();
-        const providerId = arg("provider") ?? "ollama";
-        const model = arg("model") ?? "qwen2.5-coder";
-        if (!message || message.startsWith("--")) throw new Error("Usage: code-agent task \"<message>\" --workspace <path>");
-        const ws = (await client.request("workspace.open", { path: workspacePath })) as { id: string };
-        await client.request("agent.start", {
-          workspaceId: ws.id,
-          providerId,
-          model,
-          message,
-        });
-        await new Promise<void>((resolvePromise) => {
-          const timer = setInterval(() => {
-            /* keep alive until closed */
-          }, 1000);
-          process.on("SIGINT", () => {
-            clearInterval(timer);
-            resolvePromise();
-          });
-          setTimeout(() => {
-            clearInterval(timer);
-            resolvePromise();
-          }, 60_000);
-        });
+        if (!message || message.startsWith("--")) {
+          throw new Error('Usage: code-agent task "<message>" --workspace <path> [--provider ollama --model X] [--yes]');
+        }
+        await runTask(client, message);
         break;
       }
       default:
-        console.log("Usage: code-agent <ping|status|provider:register|provider:list|compat|task>");
+        console.log(
+          "Usage: code-agent <ping|status|provider:register|provider:list|compat|task|approve>",
+        );
     }
   } finally {
     client.close();

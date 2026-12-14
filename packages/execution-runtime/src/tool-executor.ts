@@ -6,6 +6,7 @@ import {
   type ToolResult,
 } from "@code-agent/agent-contracts";
 import { evaluate, type PermissionPolicy } from "@code-agent/permission-engine";
+import { normalizeToolArguments } from "./argument-normalizer.ts";
 import type { FileTools } from "./file-tools.ts";
 import type { GitManager } from "./git-manager.ts";
 import type { ProcessManager } from "./process-manager.ts";
@@ -47,7 +48,16 @@ function commandFromArgs(tool: ToolName, args: Record<string, unknown>): string 
 }
 
 export class ToolExecutor {
-  constructor(private readonly options: ToolExecutorOptions) {}
+  private currentPolicy?: Partial<PermissionPolicy>;
+
+  constructor(private readonly options: ToolExecutorOptions) {
+    this.currentPolicy = options.policy;
+  }
+
+  /** Swap the effective permission policy (e.g. switching plan/build mode). */
+  setPolicy(policy?: Partial<PermissionPolicy>): void {
+    this.currentPolicy = policy;
+  }
 
   private resolveCwd(workingDirectory: unknown): string {
     if (typeof workingDirectory === "string" && workingDirectory.length) {
@@ -63,7 +73,7 @@ export class ToolExecutor {
       return { callId: call.id, tool: call.tool, status: "error", error: `Unknown tool: ${call.tool}`, durationMs: 0 };
     }
 
-    const parsed = schema.safeParse(call.arguments);
+    const parsed = schema.safeParse(normalizeToolArguments(call.tool, call.arguments ?? {}));
     if (!parsed.success) {
       return {
         callId: call.id,
@@ -86,7 +96,7 @@ export class ToolExecutor {
       workspaceRoot: this.options.workspaceRoot,
       paths,
       command,
-      policy: this.options.policy,
+      policy: this.currentPolicy,
     });
 
     if (decision.decision === "deny") {

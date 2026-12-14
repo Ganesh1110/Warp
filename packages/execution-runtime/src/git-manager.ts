@@ -92,4 +92,9 @@ export class GitManager {
     }
     return { ref, label };
   }
+
+  /** Restore tracked files (worktree + index) to a checkpoint snapshot. */
+  async restoreCheckpoint(ref: string): Promise<void> {
+    await this.git(["restore", "--source", ref, "--worktree", "--staged", "--", "."]);
+  }
 }

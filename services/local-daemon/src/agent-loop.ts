@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { ChatMessage, DaemonEvent, ModelProvider, ToolCall, ToolName } from "@code-agent/agent-contracts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ChatMessage, DaemonEvent, ModelProvider, ModelToolCall, ToolCall, ToolName } from "@code-agent/agent-contracts";
 import { createExecutionRuntime, TOOL_DEFINITIONS, type ExecutionRuntime } from "@code-agent/execution-runtime";
 import type { ApprovalContext } from "@code-agent/execution-runtime";
+import type { PermissionPolicy } from "@code-agent/permission-engine";
 import type { Database } from "./db.ts";
 import type { Workspace } from "./workspace-manager.ts";
+
+export type AgentMode = "plan" | "build";
 
 export interface AgentDeps {
   db: Database;
@@ -17,6 +22,7 @@ export interface StartAgentInput {
   providerId: string;
   model: string;
   message: string;
+  mode?: AgentMode;
   maxSteps?: number;
 }
 
@@ -30,6 +36,7 @@ interface SessionState {
   workspace: Workspace;
   providerId: string;
   model: string;
+  mode: AgentMode;
   messages: ChatMessage[];
   status: "idle" | "running" | "awaiting_approval" | "completed" | "failed" | "cancelled";
   abort: AbortController;
@@ -44,8 +51,8 @@ const MODEL_TOOLS = TOOL_DEFINITIONS.map((t) => ({
   function: { name: t.name, description: t.description, parameters: t.parameters },
 }));
 
-function systemPrompt(workspace: Workspace): string {
-  return [
+function systemPrompt(workspace: Workspace, mode: AgentMode): string {
+  const rules = [
     "You are Code Agent, an autonomous coding assistant operating inside a developer's local workspace.",
     `Workspace root: ${workspace.path}`,
     "",
@@ -54,8 +61,58 @@ function systemPrompt(workspace: Workspace): string {
     "- Prefer search_code and read_file before editing. Use apply_patch for targeted edits.",
     "- All file paths are relative to the workspace root.",
     "- Destructive or privileged actions require user approval and may be denied.",
-    "- When a task is complete, verify with run_tests or run_build where applicable, then give a concise summary.",
+    "- When a tool returns status failed, denied, timed_out, or error, you must NOT claim the task succeeded.",
+    "  Read the error, fix your arguments, and retry, or honestly report the failure to the user.",
+    "- Never invent tool results. Only describe outcomes confirmed by actual tool responses.",
+    "- If a task is complete, verify with run_tests or run_build where applicable, then give a concise summary.",
   ].join("\n");
+  const agentsInstructions = () => {
+    try {
+      const agentsMdPath = join(workspace.path, "AGENTS.md");
+      if (existsSync(agentsMdPath)) {
+        const md = readFileSync(agentsMdPath, "utf8");
+        return md.length > 8000 ? md.slice(0, 8000) + "..." : md;
+      }
+      const claudeMdPath = join(workspace.path, "CLAUDE.md");
+      if (existsSync(claudeMdPath)) {
+        const md = readFileSync(claudeMdPath, "utf8");
+        return md.length > 8000 ? md.slice(0, 8000) + "..." : md;
+      }
+    } catch {}
+    return "";
+  };
+  if (mode === "plan") {
+    return [
+      rules,
+      "",
+      "PLAN MODE:",
+      "- Do NOT modify files, run commands, or use destructive tools.",
+      "- Your job is to produce a concrete plan, not to execute it.",
+      "- If you need to inspect the workspace, use list_files, read_file, and search_code.",
+      "- After completing your plan, give a concise summary of what the user should do next.",
+      "",
+    ].join("\n");
+  } else {
+    const agentsInstructions = agentsInstructions();
+    if (agentsInstructions) {
+      return [
+        rules,
+        "",
+        agentsInstructions,
+        "",
+        "BUILD MODE:",
+        "- Use the provided tools to inspect and modify the workspace.",
+        "- Prefer search_code and read_file before editing. Use apply_patch for targeted edits.",
+        "- All file paths are relative to the workspace root.",
+        "- Destructive or privileged actions require user approval and may be denied.",
+        "- When a tool returns status failed, denied, timed_out, or error, you must NOT claim the task succeeded.",
+        "  Read the error, fix your arguments, and retry, or honestly report the failure to the user.",
+        "- Never invent tool results. Only describe outcomes confirmed by actual tool responses.",
+        "- When a task is complete, verify with run_tests or run_build where applicable, then give a concise summary.",
+      ].join("\n");
+    }
+    return rules;
+  }
 }
 
 export class AgentLoop {
@@ -143,6 +200,7 @@ export class AgentLoop {
   }
 
   private async run(session: SessionState, maxSteps: number): Promise<void> {
+    let lastBatchFailed = false;
     try {
       for (let step = 0; step < maxSteps; step += 1) {
         if (session.status === "cancelled") break;
@@ -163,16 +221,22 @@ export class AgentLoop {
         if (!response.toolCalls.length) {
           session.messages.push({ role: "assistant", content: response.content });
           this.deps.db.appendMessage({ sessionId: session.id, role: "assistant", content: response.content });
-          this.finish(session, "completed", response.content || "Task complete.");
+          const summary = response.content || "Task complete.";
+          const warning = lastBatchFailed
+            ? "\n\n[warning] One or more tool calls failed in the previous step; treat the above as unverified."
+            : "";
+          this.finish(session, "completed", summary + warning);
           return;
         }
 
         session.messages.push({ role: "assistant", content: response.content, toolCalls: response.toolCalls });
         this.deps.db.appendMessage({ sessionId: session.id, role: "assistant", content: response.content });
 
+        let batchFailed = false;
         for (const call of response.toolCalls) {
           if ((session.status as SessionState["status"]) === "cancelled") break;
           const result = await this.executeTool(session, call);
+          if (result.status !== "completed") batchFailed = true;
           session.messages.push({
             role: "tool",
             content: JSON.stringify(result),
@@ -185,6 +249,15 @@ export class AgentLoop {
             content: JSON.stringify(result),
             toolCallId: call.id,
             name: call.name,
+          });
+        }
+        lastBatchFailed = batchFailed;
+        if (batchFailed) {
+          session.messages.push({
+            role: "system",
+            content:
+              "One or more of the previous tool calls failed (see the tool results). Do not claim success. " +
+              "Analyze the errors, correct the arguments, and retry — or report the failure honestly to the user.",
           });
         }
       }
