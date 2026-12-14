@@ -6,9 +6,55 @@
   "main": "main/index.cjs",
   "scripts": {
     "start": "electron .",
-    "start:inspect": "electron . --inspect=9229"
+    "start:inspect": "electron . --inspect=9229",
+    "bundle:daemon": "node scripts/bundle-daemon.mjs",
+    "dist": "npm run bundle:daemon && electron-builder",
+    "dist:mac": "npm run bundle:daemon && electron-builder --mac",
+    "dist:win": "npm run bundle:daemon && electron-builder --win",
+    "dist:linux": "npm run bundle:daemon && electron-builder --linux"
   },
   "devDependencies": {
-    "electron": "^33.2.0"
+    "electron": "^35.2.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.25.0"
+  },
+  "build": {
+    "appId": "dev.codeagent.desktop",
+    "productName": "Code Agent",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main/**/*",
+      "preload/**/*",
+      "renderer/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources",
+        "to": "resources"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "linux": {
+      "category": "Development",
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    }
   }
 }

@@ -26,7 +26,8 @@ export interface MessageRow {
   created_at: number;
 }
 
-const SCHEMA_PATH = fileURLToPath(new URL("../../../database/schema.sql", import.meta.url));
+const DEFAULT_SCHEMA_PATH = fileURLToPath(new URL("../../../database/schema.sql", import.meta.url));
+const SCHEMA_PATH = process.env.CODE_AGENT_SCHEMA_PATH || DEFAULT_SCHEMA_PATH;
 
 export class Database {
   private readonly db: DatabaseSync;
