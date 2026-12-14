@@ -103,6 +103,9 @@
           }
           if (!settled) {
             settled = true;
+            if (!this.manualClose && ev.code !== 4001) {
+              this.scheduleReconnect();
+            }
             reject(new Error(ev.code === 4001 ? "Unauthorized: invalid or missing daemon token" : `Connection closed (${url})`));
           } else if (!this.manualClose) {
             this.scheduleReconnect();
@@ -150,7 +153,7 @@
             this.scheduleReconnect();
           });
         }
-      }, 3000);
+      }, 1500);
     }
 
     disconnect(manual = true) {

@@ -9,6 +9,8 @@ let daemonProcess = null;
 let daemonConfig = {
   url: process.env.CODE_AGENT_DAEMON_URL || `ws://127.0.0.1:${DEFAULT_PORT}`,
   token: process.env.CODE_AGENT_TOKEN || "",
+  managed: false,
+  error: "",
 };
 
 function resolveDaemonPaths() {
@@ -24,39 +26,69 @@ function resolveDaemonPaths() {
 }
 
 function startBundledDaemon() {
-  if (process.env.CODE_AGENT_AUTO_DAEMON === "0") return;
+  if (process.env.CODE_AGENT_AUTO_DAEMON === "0") return Promise.resolve();
   const paths = resolveDaemonPaths();
-  if (!paths) return;
+  if (!paths) return Promise.resolve();
 
   const token = process.env.CODE_AGENT_TOKEN || randomUUID();
   const dbPath = path.join(app.getPath("userData"), "code-agent.db");
   daemonConfig = {
     url: `ws://127.0.0.1:${DEFAULT_PORT}`,
     token,
+    managed: true,
+    error: "",
   };
 
-  daemonProcess = spawn(
-    process.execPath,
-    [paths.entry, "--port", String(DEFAULT_PORT), "--db", dbPath, "--token", token],
-    {
-      env: {
-        ...process.env,
-        ELECTRON_RUN_AS_NODE: "1",
-        CODE_AGENT_SCHEMA_PATH: paths.schema,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    },
-  );
+  return new Promise((resolve) => {
+    let resolved = false;
+    const done = () => {
+      if (!resolved) {
+        resolved = true;
+        resolve();
+      }
+    };
+    const timer = setTimeout(done, 4000);
 
-  daemonProcess.stdout?.on("data", (chunk) => {
-    process.stdout.write(`[daemon] ${chunk}`);
-  });
-  daemonProcess.stderr?.on("data", (chunk) => {
-    process.stderr.write(`[daemon] ${chunk}`);
-  });
-  daemonProcess.on("exit", () => {
-    daemonProcess = null;
+    daemonProcess = spawn(
+      process.execPath,
+      [paths.entry, "--port", String(DEFAULT_PORT), "--db", dbPath, "--token", token],
+      {
+        env: {
+          ...process.env,
+          ELECTRON_RUN_AS_NODE: "1",
+          CODE_AGENT_SCHEMA_PATH: paths.schema,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      },
+    );
+
+    daemonProcess.stdout?.on("data", (chunk) => {
+      const text = chunk.toString();
+      process.stdout.write(`[daemon] ${text}`);
+      if (text.includes("listening on")) {
+        clearTimeout(timer);
+        done();
+      }
+    });
+    daemonProcess.stderr?.on("data", (chunk) => {
+      const text = chunk.toString();
+      process.stderr.write(`[daemon] ${text}`);
+      daemonConfig.error = text.slice(0, 300);
+    });
+    daemonProcess.on("error", (err) => {
+      daemonConfig.error = err.message;
+      clearTimeout(timer);
+      done();
+    });
+    daemonProcess.on("exit", (code) => {
+      if (code && code !== 0 && !daemonConfig.error) {
+        daemonConfig.error = `Daemon exited with code ${code}`;
+      }
+      daemonProcess = null;
+      clearTimeout(timer);
+      done();
+    });
   });
 }
 
@@ -101,8 +133,8 @@ ipcMain.handle("dialog:openDirectory", async (event) => {
   return result.filePaths[0];
 });
 
-app.whenReady().then(() => {
-  startBundledDaemon();
+app.whenReady().then(async () => {
+  await startBundledDaemon();
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

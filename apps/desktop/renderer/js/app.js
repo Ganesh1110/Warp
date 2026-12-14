@@ -2847,8 +2847,14 @@
     if (global.codeAgent && typeof global.codeAgent.getConfig === "function") {
       try {
         const cfg = await global.codeAgent.getConfig();
-        if (cfg?.url && !storage.get("daemonUrl")) state.daemonUrl = cfg.url;
-        if (cfg?.token && !storage.get("daemonToken")) state.daemonToken = cfg.token;
+        if (cfg?.managed) {
+          if (cfg.url) state.daemonUrl = cfg.url;
+          if (cfg.token) state.daemonToken = cfg.token;
+          if (cfg.error) toast(`Bundled daemon error: ${cfg.error}`, "error", 6000);
+        } else {
+          if (cfg?.url && !storage.get("daemonUrl")) state.daemonUrl = cfg.url;
+          if (cfg?.token && !storage.get("daemonToken")) state.daemonToken = cfg.token;
+        }
       } catch {
         // Ignore
       }
