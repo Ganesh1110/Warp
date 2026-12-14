@@ -126,6 +126,7 @@
               <!-- Fixed Bottom Prompt Composer -->
               <div class="composer-wrap">
                 <form class="composer-box" id="composerForm">
+                  <div class="mention-popover hidden" id="mentionPopover" role="listbox" aria-label="Mention file"></div>
                   <div class="composer-context-row" id="composerContextRow"></div>
                   <textarea
                     class="composer-input"
@@ -136,6 +137,7 @@
                   ></textarea>
                   <div class="composer-footer">
                     <div class="composer-controls-left">
+                      <button type="button" class="select-compact" id="composerMentionBtn" title="Mention file (@)">@ File</button>
                       <select class="select-compact" id="composerModeSelect" aria-label="Agent Mode">
                         <option value="build">Mode: Build</option>
                         <option value="plan">Mode: Plan</option>
@@ -160,6 +162,8 @@
               <div class="editor-breadcrumbs" id="editorBreadcrumbs">
                 <span class="mono truncate" id="editorFilePath">No file open</span>
                 <div style="display:flex; align-items:center; gap:6px;">
+                  <button type="button" class="msg-action-btn" id="editorToggleEditBtn">Edit</button>
+                  <button type="button" class="msg-action-btn hidden" id="editorSaveBtn">Save</button>
                   <button type="button" class="msg-action-btn" id="editorAttachBtn">Attach to Chat</button>
                   <button type="button" class="msg-action-btn" id="editorCopyBtn">Copy</button>
                 </div>
@@ -188,7 +192,12 @@
                   <span style="font-weight: var(--fw-semibold);">Code Changes Review</span>
                   <span class="pill-meta" id="changesCountMeta">0 modifications</span>
                 </div>
-                <div class="pane-subheader-right">
+                <div class="pane-subheader-right" style="display:flex; align-items:center; gap:6px;">
+                  <select class="select-compact" id="changesCheckpointSelect" aria-label="Git Checkpoints" style="max-width:190px;">
+                    <option value="">No checkpoints</option>
+                  </select>
+                  <button type="button" class="btn-secondary-sm" id="changesCreateCheckpointBtn" style="height:24px; padding:0 8px; font-size:11px;">Checkpoint</button>
+                  <button type="button" class="btn-secondary-sm" id="changesRollbackBtn" style="height:24px; padding:0 8px; font-size:11px;">Rollback</button>
                   <button type="button" class="btn-secondary-sm" id="changesCopyDiffBtn" style="height:24px; padding:0 8px; font-size:11px;">Copy Diff</button>
                   <button type="button" class="btn-primary-sm" id="changesMarkReviewedBtn" style="height:24px; padding:0 8px; font-size:11px;">Mark Reviewed</button>
                 </div>
@@ -254,6 +263,12 @@
               </div>
             </div>
             <pre class="terminal-output" id="terminalOutput">Waiting for agent terminal output...</pre>
+            <form class="terminal-input-bar" id="terminalInputForm">
+              <span class="mono" style="color:var(--accent-primary); font-size:12px;">$</span>
+              <input type="text" class="terminal-cmd-input mono" id="terminalCmdInput" placeholder="Run command in active project..." autocomplete="off" />
+              <button type="submit" class="btn-secondary-sm" id="terminalRunBtn" style="height:22px; padding:0 8px; font-size:11px;">Run</button>
+              <button type="button" class="btn-secondary-sm" id="terminalStopBtn" style="height:22px; padding:0 8px; font-size:11px;">Stop</button>
+            </form>
           </section>
         </main>
 
@@ -326,40 +341,102 @@
       </div>
     </div>
 
-    <!-- Connection & Settings Modal -->
+    <!-- Settings Screen Modal -->
     <div class="modal-overlay hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
-      <div class="modal-card" style="max-width: 540px;">
+      <div class="modal-card settings-card">
         <div class="modal-header">
-          <span id="settingsModalTitle">Daemon &amp; Provider Settings</span>
+          <span id="settingsModalTitle">Settings</span>
           <button type="button" class="icon-btn" id="closeSettingsBtn" aria-label="Close Settings"></button>
         </div>
-        <div class="modal-body">
-          <div class="field-group">
-            <label class="field-label" for="cfgDaemonUrl">Daemon WebSocket URL</label>
-            <input type="text" class="input-sm mono" id="cfgDaemonUrl" value="ws://127.0.0.1:4319" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="cfgDaemonToken">Authentication Token (leave empty if --no-auth)</label>
-            <input type="password" class="input-sm mono" id="cfgDaemonToken" placeholder="Optional bearer/query token" />
-          </div>
-          <div style="display:flex; gap:8px;">
-            <button type="button" class="btn-primary-sm" id="cfgConnectBtn">Connect</button>
-            <button type="button" class="btn-secondary-sm" id="cfgDisconnectBtn">Disconnect</button>
-          </div>
+        <div class="settings-layout">
+          <nav class="settings-nav" aria-label="Settings Categories">
+            <button type="button" class="settings-nav-btn active" data-settings-tab="connection">Connection</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="appearance">Appearance &amp; Agent</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="providers">Providers &amp; Keys</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="workspace">Workspace &amp; Index</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="shortcuts">Shortcuts</button>
+          </nav>
+          <div class="settings-content">
+            <!-- Connection Tab -->
+            <div class="settings-tab-panel" data-settings-panel="connection">
+              <div class="field-group">
+                <label class="field-label" for="cfgDaemonUrl">Daemon WebSocket URL</label>
+                <input type="text" class="input-sm mono" id="cfgDaemonUrl" value="ws://127.0.0.1:4319" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="cfgDaemonToken">Authentication Token (leave empty if --no-auth)</label>
+                <input type="password" class="input-sm mono" id="cfgDaemonToken" placeholder="Optional bearer/query token" />
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button type="button" class="btn-primary-sm" id="cfgConnectBtn">Connect</button>
+                <button type="button" class="btn-secondary-sm" id="cfgDisconnectBtn">Disconnect</button>
+              </div>
+            </div>
 
-          <hr style="border:none; border-top:1px solid var(--border-subtle); width:100%; margin:4px 0;" />
+            <!-- Appearance & Agent Tab -->
+            <div class="settings-tab-panel hidden" data-settings-panel="appearance">
+              <div class="field-group">
+                <label class="field-label" for="cfgThemeSelect">Theme</label>
+                <select class="input-sm" id="cfgThemeSelect">
+                  <option value="dark">Dark (Antigravity Slate)</option>
+                  <option value="light">Light</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="cfgDefaultModeSelect">Default Agent Mode</label>
+                <select class="input-sm" id="cfgDefaultModeSelect">
+                  <option value="build">Build (Read, Edit, Run Commands)</option>
+                  <option value="plan">Plan (Read-Only Planning)</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <span class="field-label">Workspace Panels</span>
+                <div style="display:flex; flex-wrap:wrap; gap:8px;">
+                  <button type="button" class="btn-secondary-sm" id="cfgToggleSidebarBtn">Toggle Left Sidebar</button>
+                  <button type="button" class="btn-secondary-sm" id="cfgToggleRightBtn">Toggle Activity Panel</button>
+                  <button type="button" class="btn-secondary-sm" id="cfgToggleTermBtn">Toggle Terminal</button>
+                </div>
+              </div>
+            </div>
 
-          <div class="field-group">
-            <span class="field-label">Connected Providers</span>
-            <div id="settingsProviderList" style="display:flex; flex-direction:column; gap:6px;"></div>
-          </div>
+            <!-- Providers & Keys Tab -->
+            <div class="settings-tab-panel hidden" data-settings-panel="providers">
+              <div style="display:flex; align-items:center; justify-content:space-between;">
+                <span class="field-label">Connected Providers</span>
+                <button type="button" class="btn-primary-sm" id="settingsAddProviderBtn" style="height:24px; padding:0 10px; font-size:11px;">+ Add Provider / API Key</button>
+              </div>
+              <div id="settingsProviderList" style="display:flex; flex-direction:column; gap:6px;"></div>
+            </div>
 
-          <div class="field-group">
-            <span class="field-label">Open Workspace by Path</span>
-            <div style="display:flex; gap:8px;">
-              <input type="text" class="input-sm mono" id="cfgWorkspacePath" placeholder="/path/to/project" />
-              <button type="button" class="btn-secondary-sm" id="cfgBrowseWorkspaceBtn">Browse</button>
-              <button type="button" class="btn-primary-sm" id="cfgOpenWorkspaceBtn">Open</button>
+            <!-- Workspace & Index Tab -->
+            <div class="settings-tab-panel hidden" data-settings-panel="workspace">
+              <div class="field-group">
+                <span class="field-label">Open Workspace by Path</span>
+                <div style="display:flex; gap:8px;">
+                  <input type="text" class="input-sm mono" id="cfgWorkspacePath" placeholder="/path/to/project" />
+                  <button type="button" class="btn-secondary-sm" id="cfgBrowseWorkspaceBtn">Browse</button>
+                  <button type="button" class="btn-primary-sm" id="cfgOpenWorkspaceBtn">Open</button>
+                </div>
+              </div>
+              <div class="field-group">
+                <span class="field-label">Project Knowledge Index</span>
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                  <span class="list-item-sub" id="cfgIndexStatusText">No active project</span>
+                  <button type="button" class="btn-secondary-sm" id="cfgForceReindexBtn">Force Re-index</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Shortcuts Tab -->
+            <div class="settings-tab-panel hidden" data-settings-panel="shortcuts">
+              <div class="info-card">
+                <div class="info-row"><span class="k">Command Palette</span><span class="kbd">Cmd/Ctrl + K</span></div>
+                <div class="info-row"><span class="k">Toggle Left Sidebar</span><span class="kbd">Cmd/Ctrl + B</span></div>
+                <div class="info-row"><span class="k">Toggle Terminal</span><span class="kbd">Cmd/Ctrl + `</span></div>
+                <div class="info-row"><span class="k">Open Settings</span><span class="kbd">Cmd/Ctrl + ,</span></div>
+                <div class="info-row"><span class="k">Save Editor File</span><span class="kbd">Cmd/Ctrl + S</span></div>
+                <div class="info-row"><span class="k">Mention File in Chat</span><span class="kbd">@</span></div>
+              </div>
             </div>
           </div>
         </div>

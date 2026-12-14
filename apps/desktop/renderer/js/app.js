@@ -1065,7 +1065,28 @@
       });
     });
 
-    pathEl.textContent = active.path;
+    pathEl.textContent = active.path + (active.dirty ? " ●" : "");
+    $("editorToggleEditBtn").textContent = state.editorEditMode ? "Preview" : "Edit";
+    $("editorSaveBtn").classList.toggle("hidden", !state.editorEditMode);
+
+    if (state.editorEditMode) {
+      contentEl.innerHTML = `<textarea class="editor-textarea" id="editorTextarea" spellcheck="false"></textarea>`;
+      const ta = $("editorTextarea");
+      ta.value = active.content ?? "";
+      ta.addEventListener("input", () => {
+        active.content = ta.value;
+        active.dirty = true;
+        pathEl.textContent = `${active.path} ●`;
+      });
+      ta.addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          saveActiveEditorFile();
+        }
+      });
+      return;
+    }
+
     const lines = String(active.content ?? "").split("\n");
     contentEl.innerHTML = `
       <div class="editor-lines">
@@ -1081,6 +1102,28 @@
           .join("")}
       </div>
     `;
+  }
+
+  async function saveActiveEditorFile() {
+    const active = state.openFiles.find((f) => f.path === state.activeFilePath);
+    if (!active) return;
+    if (!state.activeProject) {
+      toast("Open a project before saving files", "warn");
+      return;
+    }
+    try {
+      await rpc.call("project.writeFile", {
+        projectId: state.activeProject.id,
+        path: active.path,
+        content: active.content ?? "",
+      });
+      active.dirty = false;
+      state.modifiedFiles.add(active.path);
+      renderEditor();
+      toast(`Saved ${active.name}`, "ok");
+    } catch (err) {
+      toast(`Save failed: ${err.message}`, "error");
+    }
   }
 
   // ── Terminal Panel ────────────────────────────────────────────────────────
@@ -1122,6 +1165,104 @@
     if (state.terminalAutoScroll) {
       outEl.scrollTop = outEl.scrollHeight;
     }
+  }
+
+  // ── Composer @ File Mention Autocomplete ──────────────────────────────────
+  let mentionState = { open: false, query: "", startIdx: -1, selectedIdx: 0, matches: [] };
+
+  function getCandidateFiles() {
+    const set = new Set();
+    for (const f of state.openFiles) if (f.path) set.add(f.path);
+    for (const p of state.modifiedFiles) set.add(p);
+    for (const p of state.referencedFiles) set.add(p);
+    for (const e of state.projectTree) {
+      if (e.type === "file" && e.path) set.add(e.path);
+    }
+    if (state.projectKnowledge?.files) {
+      for (const f of state.projectKnowledge.files) {
+        if (f.path) set.add(f.path);
+      }
+    }
+    return [...set];
+  }
+
+  function closeMentionPopover() {
+    mentionState.open = false;
+    $("mentionPopover")?.classList.add("hidden");
+  }
+
+  function selectMentionItem(filePath) {
+    if (!filePath) return;
+    attachFileToComposer(filePath);
+    const input = $("composerInput");
+    const val = input.value;
+    const cursor = input.selectionStart ?? val.length;
+    if (mentionState.startIdx >= 0) {
+      const before = val.slice(0, mentionState.startIdx);
+      const after = val.slice(cursor);
+      const insert = `@${filePath} `;
+      input.value = before + insert + after;
+      const nextPos = before.length + insert.length;
+      input.setSelectionRange(nextPos, nextPos);
+    }
+    closeMentionPopover();
+    input.focus();
+  }
+
+  function renderMentionPopover() {
+    const pop = $("mentionPopover");
+    if (!pop) return;
+    const q = mentionState.query.toLowerCase();
+    const candidates = getCandidateFiles();
+    const matches = candidates
+      .filter((p) => !q || p.toLowerCase().includes(q))
+      .slice(0, 12);
+
+    mentionState.matches = matches;
+    if (mentionState.selectedIdx >= matches.length) mentionState.selectedIdx = 0;
+
+    if (matches.length === 0) {
+      pop.innerHTML = `<div class="mention-header">Mention File</div><div class="list-item-sub" style="padding:6px 8px;">No matching project files${state.activeProject ? "" : " (open a project first)"}</div>`;
+      pop.classList.remove("hidden");
+      return;
+    }
+
+    pop.innerHTML = `
+      <div class="mention-header">Mention File (Enter / Tab to select)</div>
+      ${matches
+        .map(
+          (p, i) => `
+        <div class="mention-item ${i === mentionState.selectedIdx ? "selected" : ""}" data-mention-path="${escapeHtml(p)}" role="option" aria-selected="${i === mentionState.selectedIdx}">
+          <span class="truncate mono">${escapeHtml(p)}</span>
+          ${Icons.file(13)}
+        </div>
+      `,
+        )
+        .join("")}
+    `;
+    pop.classList.remove("hidden");
+    pop.querySelectorAll("[data-mention-path]").forEach((el) => {
+      el.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        selectMentionItem(el.dataset.mentionPath);
+      });
+    });
+  }
+
+  function updateMentionFromInput() {
+    const input = $("composerInput");
+    const cursor = input.selectionStart ?? input.value.length;
+    const textBefore = input.value.slice(0, cursor);
+    const match = textBefore.match(/(^|\s)@([^\s@]*)$/);
+    if (!match) {
+      closeMentionPopover();
+      return;
+    }
+    mentionState.open = true;
+    mentionState.query = match[2] || "";
+    mentionState.startIdx = textBefore.length - match[2].length - 1;
+    mentionState.selectedIdx = 0;
+    renderMentionPopover();
   }
 
   // ── Composer Context Chips ────────────────────────────────────────────────
@@ -1475,16 +1616,34 @@
   async function refreshProjectContext() {
     if (!state.activeProject) return;
     const pid = state.activeProject.id;
-    const [knowledge, treeRes, gitRes] = await Promise.all([
+    const [knowledge, treeRes, gitRes, cpRes] = await Promise.all([
       rpc.call("project.knowledge", { projectId: pid }).catch(() => null),
       rpc.call("project.tree", { projectId: pid, maxDepth: 3 }).catch(() => null),
       rpc.call("project.gitStatus", { projectId: pid }).catch(() => null),
+      rpc.call("project.checkpoints", { projectId: pid }).catch(() => []),
     ]);
     if (knowledge) state.projectKnowledge = knowledge;
     if (treeRes && Array.isArray(treeRes.entries)) state.projectTree = treeRes.entries;
     if (gitRes) state.gitStatus = gitRes;
+    state.checkpoints = Array.isArray(cpRes) ? cpRes : [];
+    renderCheckpointsSelect();
     renderSidebar();
     if (state.viewMode === "knowledge") renderKnowledgeExplorer();
+  }
+
+  function renderCheckpointsSelect() {
+    const sel = $("changesCheckpointSelect");
+    if (!sel) return;
+    if (!state.checkpoints || state.checkpoints.length === 0) {
+      sel.innerHTML = `<option value="">No checkpoints</option>`;
+      return;
+    }
+    sel.innerHTML = state.checkpoints
+      .map(
+        (c) =>
+          `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label || c.git_ref)} (${CA.formatRelative(c.created_at)})</option>`,
+      )
+      .join("");
   }
 
   async function openWorkspaceByPath(path, silent = false) {
@@ -1536,7 +1695,8 @@
       state.taskStatus = res.session.status || "idle";
       state.streamingAssistantId = null;
       state.toolCalls.clear();
-      state.timeline = (res.messages || [])
+
+      const msgItems = (res.messages || [])
         .filter((m) => m.role !== "system" && m.role !== "tool")
         .map((m) => ({
           id: m.id,
@@ -1544,10 +1704,37 @@
           text: m.content,
           ts: m.created_at,
         }));
+
+      const toolItems = (res.toolCalls || []).map((tc) => {
+        let parsedArgs = {};
+        try {
+          parsedArgs = JSON.parse(tc.arguments || "{}");
+        } catch {}
+        let parsedRes = tc.result;
+        try {
+          if (tc.result) parsedRes = JSON.parse(tc.result);
+        } catch {}
+        const item = {
+          id: `tool-${tc.id}`,
+          kind: "tool",
+          callId: tc.id,
+          tool: tc.tool,
+          arguments: parsedArgs,
+          status: tc.status || "completed",
+          durationMs: tc.duration_ms ?? undefined,
+          result: parsedRes,
+          ts: tc.created_at,
+        };
+        state.toolCalls.set(tc.id, item);
+        return item;
+      });
+
+      state.timeline = [...msgItems, ...toolItems].sort((a, b) => (a.ts || 0) - (b.ts || 0));
       renderChrome();
       renderSidebar();
       renderChatStream();
       renderRightPanel();
+      if (state.viewMode === "control") renderControlCenter();
     } catch (err) {
       toast(`Failed to load session: ${err.message}`, "error");
     }
@@ -1724,11 +1911,29 @@
       .join("");
   }
 
-  function openSettingsModal() {
+  function switchSettingsTab(tab) {
+    document.querySelectorAll("[data-settings-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.settingsTab === tab);
+    });
+    document.querySelectorAll("[data-settings-panel]").forEach((panel) => {
+      panel.classList.toggle("hidden", panel.dataset.settingsPanel !== tab);
+    });
+  }
+
+  function openSettingsModal(tab = "connection") {
     $("cfgDaemonUrl").value = state.daemonUrl;
     $("cfgDaemonToken").value = state.daemonToken;
     $("cfgWorkspacePath").value = CA.getActiveWorkspace()?.path || "";
+    $("cfgThemeSelect").value = state.theme;
+    $("cfgDefaultModeSelect").value = state.agentMode;
+    const meta = state.projectKnowledge?.meta;
+    $("cfgIndexStatusText").textContent = state.activeProject
+      ? meta
+        ? `${state.activeProject.name}: ${meta.fileCount} files · ${meta.symbolCount} symbols`
+        : `${state.activeProject.name}: Not indexed`
+      : "No active project";
     renderSettingsProviders();
+    switchSettingsTab(tab);
     $("settingsModal").classList.remove("hidden");
   }
 
@@ -2572,6 +2777,27 @@
       }
     });
     $("controlCancelBtn").addEventListener("click", stopTask);
+    $("changesCreateCheckpointBtn").addEventListener("click", async () => {
+      if (!state.activeProject) return toast("Open a project first", "warn");
+      try {
+        await rpc.call("project.createCheckpoint", { projectId: state.activeProject.id, label: "Manual checkpoint" });
+        await refreshProjectContext();
+        toast("Git checkpoint created", "ok");
+      } catch (err) {
+        toast(`Checkpoint failed: ${err.message}`, "error");
+      }
+    });
+    $("changesRollbackBtn").addEventListener("click", async () => {
+      const cpId = $("changesCheckpointSelect")?.value;
+      if (!state.activeProject || !cpId) return toast("Select a checkpoint first", "warn");
+      try {
+        await rpc.call("project.rollback", { projectId: state.activeProject.id, checkpointId: cpId });
+        await refreshProjectContext();
+        toast("Rolled back workspace to checkpoint", "ok");
+      } catch (err) {
+        toast(`Rollback failed: ${err.message}`, "error");
+      }
+    });
     $("changesCopyDiffBtn").addEventListener("click", () => {
       const chg = state.codeChanges.find((c) => c.id === state.activeChangeId);
       if (chg) copyText(chg.diffText);
@@ -2637,9 +2863,37 @@
       renderModelIntelligence();
       if (ok) toast("Refreshed provider health & models", "ok");
     });
-    $("topbarConnBtn").addEventListener("click", openSettingsModal);
-    $("statusConnItem").addEventListener("click", openSettingsModal);
-    $("settingsBtn").addEventListener("click", openSettingsModal);
+    $("topbarConnBtn").addEventListener("click", () => openSettingsModal("connection"));
+    $("statusConnItem").addEventListener("click", () => openSettingsModal("connection"));
+    $("settingsBtn").addEventListener("click", () => openSettingsModal("connection"));
+
+    document.querySelectorAll("[data-settings-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => switchSettingsTab(btn.dataset.settingsTab));
+    });
+    $("cfgThemeSelect").addEventListener("change", (e) => applyTheme(e.target.value));
+    $("cfgDefaultModeSelect").addEventListener("change", (e) => {
+      state.agentMode = e.target.value;
+      storage.set("agentMode", state.agentMode);
+      renderChrome();
+    });
+    $("cfgToggleSidebarBtn").addEventListener("click", toggleSidebar);
+    $("cfgToggleRightBtn").addEventListener("click", toggleRightPanel);
+    $("cfgToggleTermBtn").addEventListener("click", toggleTerminal);
+    $("settingsAddProviderBtn").addEventListener("click", () => {
+      closeSettingsModal();
+      openAddProviderModal();
+    });
+    $("cfgForceReindexBtn").addEventListener("click", async () => {
+      if (!state.activeProject) return toast("Open a project first", "warn");
+      try {
+        const report = await rpc.call("project.index", { projectId: state.activeProject.id, force: true });
+        await refreshProjectContext();
+        $("cfgIndexStatusText").textContent = `${state.activeProject.name}: ${report.meta.fileCount} files · ${report.meta.symbolCount} symbols`;
+        toast(`Re-indexed ${report.meta.fileCount} files`, "ok");
+      } catch (err) {
+        toast(`Re-index failed: ${err.message}`, "error");
+      }
+    });
 
     $("closeSettingsBtn").addEventListener("click", closeSettingsModal);
     $("closeSettingsFooterBtn").addEventListener("click", closeSettingsModal);
@@ -2708,7 +2962,45 @@
     $("newChatHeaderBtn").addEventListener("click", startNewChat);
     $("sidebarNewChatBtn").addEventListener("click", startNewChat);
 
+    $("composerMentionBtn").addEventListener("click", () => {
+      const input = $("composerInput");
+      const cursor = input.selectionStart ?? input.value.length;
+      const before = input.value.slice(0, cursor);
+      const after = input.value.slice(cursor);
+      const prefix = before && !/\s$/.test(before) ? " @" : "@";
+      input.value = before + prefix + after;
+      const pos = before.length + prefix.length;
+      input.setSelectionRange(pos, pos);
+      input.focus();
+      updateMentionFromInput();
+    });
+
     $("composerInput").addEventListener("keydown", (e) => {
+      if (mentionState.open && mentionState.matches.length > 0) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          mentionState.selectedIdx = (mentionState.selectedIdx + 1) % mentionState.matches.length;
+          renderMentionPopover();
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          mentionState.selectedIdx =
+            (mentionState.selectedIdx - 1 + mentionState.matches.length) % mentionState.matches.length;
+          renderMentionPopover();
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") {
+          e.preventDefault();
+          selectMentionItem(mentionState.matches[mentionState.selectedIdx]);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeMentionPopover();
+          return;
+        }
+      }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         sendTask();
@@ -2719,6 +3011,11 @@
       const el = $("composerInput");
       el.style.height = "auto";
       el.style.height = `${Math.min(180, el.scrollHeight)}px`;
+      updateMentionFromInput();
+    });
+
+    $("composerInput").addEventListener("blur", () => {
+      setTimeout(closeMentionPopover, 150);
     });
 
     $("composerModeSelect").addEventListener("change", (e) => {
@@ -2740,6 +3037,11 @@
     });
 
     // Editor actions
+    $("editorToggleEditBtn").addEventListener("click", () => {
+      state.editorEditMode = !state.editorEditMode;
+      renderEditor();
+    });
+    $("editorSaveBtn").addEventListener("click", saveActiveEditorFile);
     $("editorCopyBtn").addEventListener("click", () => {
       const f = state.openFiles.find((x) => x.path === state.activeFilePath);
       if (f) copyText(f.content);
@@ -2758,6 +3060,40 @@
     $("terminalAutoScrollBtn").addEventListener("click", () => {
       state.terminalAutoScroll = !state.terminalAutoScroll;
       $("terminalAutoScrollBtn").textContent = `Auto-scroll: ${state.terminalAutoScroll ? "On" : "Off"}`;
+    });
+    $("terminalInputForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const cmd = $("terminalCmdInput").value.trim();
+      if (!cmd) return;
+      if (!state.activeProject) return toast("Open a project first", "warn");
+      $("terminalCmdInput").value = "";
+      try {
+        const proc = await rpc.call("terminal.exec", { projectId: state.activeProject.id, command: cmd });
+        if (proc?.processId) {
+          state.terminalStreams.set(proc.processId, {
+            processId: proc.processId,
+            output: `$ ${cmd}\n`,
+            status: "running",
+            startedAt: Date.now(),
+          });
+          state.activeTerminalId = proc.processId;
+          renderTerminal();
+          renderChrome();
+        }
+      } catch (err) {
+        toast(`Terminal failed: ${err.message}`, "error");
+      }
+    });
+    $("terminalStopBtn").addEventListener("click", async () => {
+      if (!state.activeTerminalId) return;
+      try {
+        await rpc.call("terminal.stop", { processId: state.activeTerminalId });
+        const s = state.terminalStreams.get(state.activeTerminalId);
+        if (s) s.status = "stopped";
+        renderTerminal();
+      } catch (err) {
+        toast(`Stop failed: ${err.message}`, "error");
+      }
     });
 
     // Approval buttons

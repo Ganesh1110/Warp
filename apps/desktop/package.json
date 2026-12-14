@@ -1,6 +1,6 @@
 {
   "name": "@code-agent/desktop",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Electron desktop interface for Code Agent",
   "author": "Ganesh Jayaprakash <ganesh@codeagent.dev>",
@@ -15,6 +15,9 @@
     "dist:win": "npm run bundle:daemon && electron-builder --win",
     "dist:linux": "npm run bundle:daemon && electron-builder --linux"
   },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
   "devDependencies": {
     "electron": "^35.2.0",
     "electron-builder": "^25.1.8",
@@ -24,6 +27,9 @@
     "appId": "dev.codeagent.desktop",
     "productName": "CodeAgent",
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "publish": {
+      "provider": "github"
+    },
     "directories": {
       "output": "dist"
     },

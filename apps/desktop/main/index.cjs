@@ -136,6 +136,14 @@ ipcMain.handle("dialog:openDirectory", async (event) => {
 app.whenReady().then(async () => {
   await startBundledDaemon();
   createWindow();
+  if (app.isPackaged) {
+    try {
+      const { autoUpdater } = require("electron-updater");
+      autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+    } catch {
+      // Auto-updater optional
+    }
+  }
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

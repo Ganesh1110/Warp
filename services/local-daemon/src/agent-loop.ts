@@ -43,14 +43,35 @@ interface SessionState {
   abort: AbortController;
   runtime: ExecutionRuntime;
   pendingApprovals: Map<string, PendingApproval>;
+  checkpointCreated?: boolean;
 }
 
 const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 
-const MODEL_TOOLS = TOOL_DEFINITIONS.map((t) => ({
+const DELEGATE_TOOL_DEF = {
   type: "function",
-  function: { name: t.name, description: t.description, parameters: t.parameters },
-}));
+  function: {
+    name: "delegate_task",
+    description:
+      "Delegate a focused read-only codebase exploration, analysis, or code review subtask to a specialized sub-agent and receive its concise report.",
+    parameters: {
+      type: "object",
+      properties: {
+        role: { type: "string", description: "Short role title, e.g. 'Codebase Explorer' or 'Security Reviewer'" },
+        task: { type: "string", description: "Clear subtask description and what to return" },
+      },
+      required: ["role", "task"],
+    },
+  },
+};
+
+const MODEL_TOOLS = [
+  ...TOOL_DEFINITIONS.map((t) => ({
+    type: "function",
+    function: { name: t.name, description: t.description, parameters: t.parameters },
+  })),
+  DELEGATE_TOOL_DEF,
+];
 
 function readInstructionFiles(workspacePath: string): string {
   try {
@@ -248,16 +269,7 @@ export class AgentLoop {
         const provider = this.deps.getProvider(session.providerId);
         if (!provider) throw new Error(`Provider not registered: ${session.providerId}`);
 
-        const response = await provider.chat(session.messages, {
-          model: session.model,
-          tools: MODEL_TOOLS,
-          maxOutputTokens: 8192,
-          signal: session.abort.signal,
-        });
-
-        if (response.content.trim().length) {
-          this.deps.emit({ event: "agent.output.delta", sessionId: session.id, text: response.content });
-        }
+        const response = await this.streamModelTurn(provider, session);
 
         if (!response.toolCalls.length) {
           session.messages.push({ role: "assistant", content: response.content });
@@ -316,6 +328,47 @@ export class AgentLoop {
     }
   }
 
+  private async streamModelTurn(
+    provider: ModelProvider,
+    session: SessionState,
+  ): Promise<{ content: string; toolCalls: ModelToolCall[] }> {
+    let content = "";
+    const toolCalls: ModelToolCall[] = [];
+    let emitted = false;
+
+    try {
+      for await (const chunk of provider.stream(session.messages, {
+        model: session.model,
+        tools: MODEL_TOOLS,
+        maxOutputTokens: 8192,
+        signal: session.abort.signal,
+      })) {
+        if (session.status === "cancelled") break;
+        if (chunk.delta) {
+          content += chunk.delta;
+          emitted = true;
+          this.deps.emit({ event: "agent.output.delta", sessionId: session.id, text: chunk.delta });
+        }
+        if (chunk.toolCalls?.length) {
+          toolCalls.push(...chunk.toolCalls);
+        }
+      }
+      return { content, toolCalls };
+    } catch (err) {
+      if (emitted || session.abort.signal.aborted) throw err;
+      const fallback = await provider.chat(session.messages, {
+        model: session.model,
+        tools: MODEL_TOOLS,
+        maxOutputTokens: 8192,
+        signal: session.abort.signal,
+      });
+      if (fallback.content.trim().length) {
+        this.deps.emit({ event: "agent.output.delta", sessionId: session.id, text: fallback.content });
+      }
+      return { content: fallback.content, toolCalls: fallback.toolCalls };
+    }
+  }
+
   private async executeTool(session: SessionState, call: { id: string; name: string; arguments: string }) {
     let args: Record<string, unknown> = {};
     try {
@@ -323,6 +376,27 @@ export class AgentLoop {
       if (parsed && typeof parsed === "object") args = parsed as Record<string, unknown>;
     } catch {
       args = {};
+    }
+
+    if (call.name === "delegate_task") {
+      return this.executeDelegatedSubagent(session, call, args);
+    }
+
+    if ((call.name === "write_file" || call.name === "apply_patch") && !session.checkpointCreated) {
+      session.checkpointCreated = true;
+      try {
+        if (await session.runtime.gitManager.isRepo()) {
+          const cp = await session.runtime.gitManager.createCheckpoint(`Before ${call.name} (${session.id.slice(0, 8)})`);
+          this.deps.db.createCheckpoint({ workspaceId: session.workspace.id, gitRef: cp.ref, label: cp.label });
+          this.deps.emit({
+            event: "agent.thought",
+            sessionId: session.id,
+            text: `Created safety checkpoint: ${cp.label}`,
+          });
+        }
+      } catch {
+        // Non-fatal if repo has no commits yet
+      }
     }
 
     const toolCall: ToolCall = { id: call.id, tool: call.name as ToolName, arguments: args };
@@ -360,6 +434,86 @@ export class AgentLoop {
     });
 
     return result;
+  }
+
+  private async executeDelegatedSubagent(
+    parent: SessionState,
+    call: { id: string; name: string; arguments: string },
+    args: Record<string, unknown>,
+  ) {
+    const started = Date.now();
+    const role = typeof args.role === "string" && args.role.trim() ? args.role.trim() : "Sub-Agent";
+    const task = typeof args.task === "string" ? args.task : "";
+
+    this.deps.emit({
+      event: "agent.tool.started",
+      sessionId: parent.id,
+      callId: call.id,
+      tool: "delegate_task",
+      arguments: { role, task },
+    });
+    this.deps.emit({
+      event: "agent.thought",
+      sessionId: parent.id,
+      text: `Sub-agent [${role}] started: ${task.slice(0, 100)}`,
+    });
+
+    const provider = this.deps.getProvider(parent.providerId);
+    if (!provider) {
+      const errRes = { callId: call.id, tool: "delegate_task", status: "failed", error: "Provider not found", durationMs: Date.now() - started };
+      this.deps.emit({ event: "agent.tool.finished", sessionId: parent.id, callId: call.id, tool: "delegate_task", status: "failed", durationMs: errRes.durationMs, result: errRes });
+      return errRes;
+    }
+
+    const readOnlyTools = MODEL_TOOLS.filter((t) =>
+      ["list_files", "read_file", "search_code", "git_status", "git_diff"].includes(t.function.name),
+    );
+    const subMessages: ChatMessage[] = [
+      {
+        role: "system",
+        content: `${systemPrompt(parent.workspace, "plan")}\n\nYou are a specialized read-only sub-agent acting as: ${role}. Complete the subtask concisely.`,
+      },
+      { role: "user", content: task },
+    ];
+
+    let summary = "";
+    try {
+      for (let i = 0; i < 8; i += 1) {
+        if (parent.status === "cancelled") break;
+        const resp = await provider.chat(subMessages, {
+          model: parent.model,
+          tools: readOnlyTools,
+          maxOutputTokens: 4096,
+          signal: parent.abort.signal,
+        });
+        if (!resp.toolCalls.length) {
+          summary = resp.content || "Subtask completed.";
+          break;
+        }
+        subMessages.push({ role: "assistant", content: resp.content, toolCalls: resp.toolCalls });
+        for (const sc of resp.toolCalls) {
+          let sArgs: Record<string, unknown> = {};
+          try {
+            sArgs = JSON.parse(sc.arguments || "{}") as Record<string, unknown>;
+          } catch {}
+          const sRes = await parent.runtime.executor.execute(
+            { id: sc.id, tool: sc.name as ToolName, arguments: sArgs },
+            { sessionId: parent.id, workspaceId: parent.workspace.id },
+          );
+          subMessages.push({ role: "tool", content: JSON.stringify(sRes), toolCallId: sc.id, name: sc.name });
+        }
+      }
+      if (!summary) summary = "Sub-agent reached step limit without final summary.";
+      const result = { callId: call.id, tool: "delegate_task", status: "completed", role, summary, durationMs: Date.now() - started };
+      this.deps.emit({ event: "agent.tool.finished", sessionId: parent.id, callId: call.id, tool: "delegate_task", status: "completed", durationMs: result.durationMs, result });
+      this.deps.db.recordToolCall({ id: call.id, sessionId: parent.id, tool: "delegate_task", args: call.arguments, status: "completed", durationMs: result.durationMs, result: JSON.stringify(result).slice(0, 4000) });
+      return result;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const errRes = { callId: call.id, tool: "delegate_task", status: "failed", error: msg, durationMs: Date.now() - started };
+      this.deps.emit({ event: "agent.tool.finished", sessionId: parent.id, callId: call.id, tool: "delegate_task", status: "failed", durationMs: errRes.durationMs, result: errRes });
+      return errRes;
+    }
   }
 
   private requestApproval(sessionId: string, ctx: ApprovalContext): Promise<boolean> {

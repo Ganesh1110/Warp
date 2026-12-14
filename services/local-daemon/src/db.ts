@@ -166,6 +166,31 @@ export class Database {
       );
   }
 
+  listToolCalls(sessionId: string): ToolCallRow[] {
+    return this.db
+      .prepare(`SELECT * FROM tool_calls WHERE session_id = ? ORDER BY created_at ASC`)
+      .all(sessionId) as unknown as ToolCallRow[];
+  }
+
+  createCheckpoint(input: { workspaceId: string; gitRef: string; label?: string }): CheckpointRow {
+    const id = randomUUID();
+    const ts = this.now();
+    this.db
+      .prepare(`INSERT INTO checkpoints (id, workspace_id, git_ref, label, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .run(id, input.workspaceId, input.gitRef, input.label ?? null, ts);
+    return { id, workspace_id: input.workspaceId, git_ref: input.gitRef, label: input.label ?? null, created_at: ts };
+  }
+
+  listCheckpoints(workspaceId: string): CheckpointRow[] {
+    return this.db
+      .prepare(`SELECT * FROM checkpoints WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 30`)
+      .all(workspaceId) as unknown as CheckpointRow[];
+  }
+
+  getCheckpoint(id: string): CheckpointRow | undefined {
+    return this.db.prepare(`SELECT * FROM checkpoints WHERE id = ?`).get(id) as unknown as CheckpointRow | undefined;
+  }
+
   recordCompatibilityRun(input: { providerId: string; model: string; score: number; level: string; report: string }): void {
     this.db
       .prepare(
@@ -521,4 +546,23 @@ export interface ProjectMemoryRecord {
   sourceSessionId?: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface ToolCallRow {
+  id: string;
+  session_id: string;
+  tool: string;
+  arguments: string;
+  status: string | null;
+  duration_ms: number | null;
+  result: string | null;
+  created_at: number;
+}
+
+export interface CheckpointRow {
+  id: string;
+  workspace_id: string;
+  git_ref: string;
+  label: string | null;
+  created_at: number;
 }

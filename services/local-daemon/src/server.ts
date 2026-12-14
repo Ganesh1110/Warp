@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import type { ProviderConfig } from "@code-agent/agent-contracts";
 import { ProviderRegistry } from "@code-agent/model-adapters";
-import { FileTools, GitManager, TOOL_DEFINITIONS } from "@code-agent/execution-runtime";
+import { ChildProcessSpawner, FileTools, GitManager, ProcessManager, TOOL_DEFINITIONS } from "@code-agent/execution-runtime";
 import { DEFAULT_TESTS, runCompatibilitySuite } from "@code-agent/compatibility-tests";
 import { Database } from "./db.ts";
 import { WorkspaceManager } from "./workspace-manager.ts";
@@ -37,6 +37,7 @@ export class DaemonServer {
   private readonly agents: AgentLoop;
   private readonly indexer: ProjectIndexer;
   private readonly retriever: HybridRetriever;
+  private readonly userProcesses: ProcessManager;
   private readonly startedAt = Date.now();
   private readonly secretsPath: string | null;
   private readonly localSecrets = new Map<string, string>();
@@ -59,6 +60,15 @@ export class DaemonServer {
     this.db = new Database(dbPath);
     this.indexer = new ProjectIndexer(this.db);
     this.retriever = new HybridRetriever(this.db);
+    this.userProcesses = new ProcessManager({
+      spawner: new ChildProcessSpawner(),
+      onOutput: (sessionId, processId, output) => {
+        this.broadcast({
+          kind: "event",
+          event: { event: "terminal.output", sessionId, processId, chunk: output.chunk, sequence: output.sequence },
+        });
+      },
+    });
     this.registry = new ProviderRegistry({
       resolve: async (ref) => this.resolveSecret(ref),
     });
@@ -308,6 +318,66 @@ export class DaemonServer {
         const ft = new FileTools(project.rootPath);
         return ft.readFile({ path: String(params.path) });
       }
+      case "project.writeFile": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const ft = new FileTools(project.rootPath);
+        return ft.writeFile({
+          path: String(params.path),
+          content: String(params.content ?? ""),
+          createDirectories: true,
+        });
+      }
+      case "project.checkpoints": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        return this.db.listCheckpoints(project.id);
+      }
+      case "project.createCheckpoint": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const gm = new GitManager(project.rootPath);
+        if (!(await gm.isRepo())) throw new Error("Project is not a Git repository");
+        const cp = await gm.createCheckpoint(typeof params.label === "string" && params.label ? params.label : "Manual checkpoint");
+        return this.db.createCheckpoint({ workspaceId: project.id, gitRef: cp.ref, label: cp.label });
+      }
+      case "project.rollback": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const cp = this.db.getCheckpoint(String(params.checkpointId));
+        if (!cp) throw new Error("Checkpoint not found");
+        const gm = new GitManager(project.rootPath);
+        await gm.restoreCheckpoint(cp.git_ref);
+        return { ok: true, gitRef: cp.git_ref };
+      }
+      case "terminal.exec": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const cmdLine = String(params.command ?? "").trim();
+        if (!cmdLine) throw new Error("Command is required");
+        const isWin = process.platform === "win32";
+        const shell = isWin ? "cmd.exe" : "/bin/sh";
+        const shellArgs = isWin ? ["/c", cmdLine] : ["-c", cmdLine];
+        const info = this.userProcesses.start(
+          {
+            command: shell,
+            args: shellArgs,
+            cwd: project.rootPath,
+          },
+          {
+            sessionId: "user-terminal",
+            workspaceId: project.id,
+            timeoutMs: 5 * 60 * 1000,
+          },
+        );
+        return info;
+      }
+      case "terminal.input": {
+        this.userProcesses.input(String(params.processId), String(params.input ?? ""));
+        return { ok: true };
+      }
+      case "terminal.stop":
+        return { ok: this.userProcesses.stop(String(params.processId)) };
       case "project.gitStatus": {
         const project = this.db.getProject(String(params.projectId));
         if (!project) throw new Error("Project not found");
@@ -417,7 +487,11 @@ export class DaemonServer {
         return this.db.listSessions();
       case "session.get": {
         const id = String(params.sessionId);
-        return { session: this.db.getSession(id), messages: this.db.listMessages(id) };
+        return {
+          session: this.db.getSession(id),
+          messages: this.db.listMessages(id),
+          toolCalls: this.db.listToolCalls(id),
+        };
       }
       case "session.delete":
         return { ok: this.db.deleteSession(String(params.sessionId)) };

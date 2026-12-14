@@ -24,6 +24,8 @@
     projectKnowledge: null, // { meta, files, symbols, memories }
     projectTree: [], // entries from project.tree
     gitStatus: null, // { isRepo, branch, clean, entries }
+    checkpoints: [], // from project.checkpoints
+    editorEditMode: false,
     workspaces: [],
     recentWorkspaces: CA.storage.get("recentWorkspaces", []),
     activeWorkspaceId: CA.storage.get("activeWorkspaceId", null),
