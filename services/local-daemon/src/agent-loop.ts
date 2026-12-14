@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { ChatMessage, DaemonEvent, ModelProvider, ModelToolCall, ToolCall, ToolName } from "@code-agent/agent-contracts";
 import { createExecutionRuntime, TOOL_DEFINITIONS, type ExecutionRuntime } from "@code-agent/execution-runtime";
 import type { ApprovalContext } from "@code-agent/execution-runtime";
 import type { PermissionPolicy } from "@code-agent/permission-engine";
+import { compactMessages } from "./compaction.ts";
+import { discoverCustomizations, formatCustomizationsPrompt, type CustomizationBundle } from "./customizations.ts";
 import type { Database } from "./db.ts";
 import { HybridRetriever } from "./project-intelligence.ts";
 import type { Workspace } from "./workspace-manager.ts";
@@ -51,6 +51,7 @@ interface SessionState {
   model: string;
   mode: AgentMode;
   policyMode: ExecutionPolicyMode;
+  customizations: CustomizationBundle;
   messages: ChatMessage[];
   status: "idle" | "running" | "awaiting_approval" | "completed" | "failed" | "cancelled";
   abort: AbortController;
@@ -78,34 +79,50 @@ const DELEGATE_TOOL_DEF = {
   },
 };
 
+const LOAD_SKILL_TOOL_DEF = {
+  type: "function",
+  function: {
+    name: "load_skill",
+    description: "Load the full instructions of an available skill by name (progressive disclosure).",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Exact skill name from AVAILABLE SKILLS." },
+      },
+      required: ["name"],
+    },
+  },
+};
+
 const MODEL_TOOLS = [
   ...TOOL_DEFINITIONS.map((t) => ({
     type: "function",
     function: { name: t.name, description: t.description, parameters: t.parameters },
   })),
   DELEGATE_TOOL_DEF,
+  LOAD_SKILL_TOOL_DEF,
 ];
 
-function readInstructionFiles(workspacePath: string): string {
-  try {
-    const parts: string[] = [];
-    const agentsMdPath = join(workspacePath, "AGENTS.md");
-    if (existsSync(agentsMdPath)) {
-      const md = readFileSync(agentsMdPath, "utf8");
-      parts.push(`AGENTS.md:\n${md.length > 6000 ? md.slice(0, 6000) + "..." : md}`);
-    }
-    const claudeMdPath = join(workspacePath, "CLAUDE.md");
-    if (existsSync(claudeMdPath)) {
-      const md = readFileSync(claudeMdPath, "utf8");
-      parts.push(`CLAUDE.md:\n${md.length > 6000 ? md.slice(0, 6000) + "..." : md}`);
-    }
-    return parts.join("\n\n");
-  } catch {
-    return "";
-  }
+const PLAN_MODE_TOOL_NAMES = new Set([
+  "list_files",
+  "read_file",
+  "search_code",
+  "git_status",
+  "git_diff",
+  "delegate_task",
+  "load_skill",
+]);
+
+function toolsForMode(mode: AgentMode) {
+  return mode === "plan" ? MODEL_TOOLS.filter((t) => PLAN_MODE_TOOL_NAMES.has(t.function.name)) : MODEL_TOOLS;
 }
 
-function systemPrompt(workspace: Workspace, mode: AgentMode, projectContext = ""): string {
+function systemPrompt(
+  workspace: Workspace,
+  mode: AgentMode,
+  customizations: CustomizationBundle,
+  projectContext = "",
+): string {
   const rules = [
     "You are Code Agent, an autonomous AI software engineer operating inside a developer's local workspace.",
     `Workspace root: ${workspace.path}`,
@@ -124,9 +141,9 @@ function systemPrompt(workspace: Workspace, mode: AgentMode, projectContext = ""
     "- Communication: be concise, reference exact file paths and symbol names you observed, and summarize only verified outcomes.",
   ].join("\n");
 
-  const fileInstructions = readInstructionFiles(workspace.path);
+  const customizationText = formatCustomizationsPrompt(customizations);
   const sections = [rules];
-  if (fileInstructions) sections.push(fileInstructions);
+  if (customizationText) sections.push(customizationText);
   if (projectContext) sections.push(projectContext);
 
   if (mode === "plan") {
@@ -160,6 +177,7 @@ export class AgentLoop {
     if (!provider) throw new Error(`Provider not registered: ${input.providerId}`);
     const mode: AgentMode = input.mode ?? "build";
     const policyMode: ExecutionPolicyMode = input.policyMode ?? "review";
+    const customizations = discoverCustomizations({ workspacePath: workspace.path });
     const { contextText, retrievedSources } = this.buildProjectContext(workspace, input.message);
 
     let sessionId = input.sessionId;
@@ -180,7 +198,8 @@ export class AgentLoop {
         model: input.model,
         mode,
         policyMode,
-        messages: [{ role: "system", content: systemPrompt(workspace, mode, contextText) }, ...history],
+        customizations,
+        messages: [{ role: "system", content: systemPrompt(workspace, mode, customizations, contextText) }, ...history],
       });
     }
 
@@ -199,14 +218,16 @@ export class AgentLoop {
         model: input.model,
         mode,
         policyMode,
-        messages: [{ role: "system", content: systemPrompt(workspace, mode, contextText) }],
+        customizations,
+        messages: [{ role: "system", content: systemPrompt(workspace, mode, customizations, contextText) }],
       });
     }
 
     session.mode = mode;
     session.policyMode = policyMode;
+    session.customizations = customizations;
     if (session.messages[0]?.role === "system") {
-      session.messages[0].content = systemPrompt(workspace, mode, contextText);
+      session.messages[0].content = systemPrompt(workspace, mode, customizations, contextText);
     }
     session.status = "running";
     session.abort = new AbortController();
@@ -228,7 +249,7 @@ export class AgentLoop {
   }
 
   private buildProjectContext(workspace: Workspace, query: string): { contextText: string; retrievedSources: string[] } {
-    const project = this.deps.db.getProjectByPath(workspace.path);
+    const project = this.deps.db.getProjectByPath?.(workspace.path);
     if (!project) return { contextText: "", retrievedSources: [] };
 
     const parts: string[] = [];
@@ -295,6 +316,7 @@ export class AgentLoop {
         const provider = this.deps.getProvider(session.providerId);
         if (!provider) throw new Error(`Provider not registered: ${session.providerId}`);
 
+        await this.maybeCompactSession(provider, session);
         const response = await this.streamModelTurn(provider, session);
 
         if (!response.toolCalls.length) {
@@ -368,6 +390,36 @@ export class AgentLoop {
     }
   }
 
+  private async maybeCompactSession(provider: ModelProvider, session: SessionState): Promise<void> {
+    const result = await compactMessages(session.messages, {
+      summarize: async (older) => {
+        const transcript = older
+          .map((m) => `${m.role.toUpperCase()}${m.name ? `(${m.name})` : ""}: ${m.content.slice(0, 600)}`)
+          .join("\n");
+        const resp = await provider.chat(
+          [
+            {
+              role: "system",
+              content:
+                "Summarize the earlier conversation concisely for an ongoing coding session. Preserve key decisions, file paths, errors, and user requirements.",
+            },
+            { role: "user", content: transcript },
+          ],
+          { model: session.model, maxOutputTokens: 600, signal: session.abort.signal },
+        );
+        return resp.content;
+      },
+    });
+    if (result.compacted) {
+      session.messages = result.messages;
+      this.deps.emit({
+        event: "agent.thought",
+        sessionId: session.id,
+        text: `Compacted ${result.compactedCount} older messages (${result.estimatedTokensBefore} -> ${result.estimatedTokensAfter} est. tokens); pinned rules preserved.`,
+      });
+    }
+  }
+
   private isRepetitiveTail(text: string): boolean {
     if (text.length < 360) return false;
     const tail = text.slice(-120);
@@ -400,7 +452,7 @@ export class AgentLoop {
     try {
       for await (const chunk of provider.stream(session.messages, {
         model: session.model,
-        tools: MODEL_TOOLS,
+        tools: toolsForMode(session.mode),
         maxOutputTokens: 4096,
         signal: turnAbort.signal,
       })) {
@@ -426,7 +478,7 @@ export class AgentLoop {
       if (emitted || session.abort.signal.aborted) throw err;
       const fallback = await provider.chat(session.messages, {
         model: session.model,
-        tools: MODEL_TOOLS,
+        tools: toolsForMode(session.mode),
         maxOutputTokens: 4096,
         signal: session.abort.signal,
       });
@@ -450,6 +502,23 @@ export class AgentLoop {
 
     if (call.name === "delegate_task") {
       return this.executeDelegatedSubagent(session, call, args);
+    }
+
+    if (call.name === "load_skill") {
+      return this.executeLoadSkill(session, call, args);
+    }
+
+    if (session.mode === "plan" && !PLAN_MODE_TOOL_NAMES.has(call.name)) {
+      const denied = {
+        callId: call.id,
+        tool: call.name,
+        status: "denied" as const,
+        error: `Tool '${call.name}' is disabled in plan mode (read-only). Switch to build mode to execute modifications.`,
+        durationMs: 0,
+      };
+      this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: call.name, arguments: args });
+      this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: call.name, status: "denied", durationMs: 0, result: denied });
+      return denied;
     }
 
     if ((call.name === "write_file" || call.name === "apply_patch") && !session.checkpointCreated) {
@@ -506,6 +575,43 @@ export class AgentLoop {
     return result;
   }
 
+  private executeLoadSkill(
+    session: SessionState,
+    call: { id: string; name: string; arguments: string },
+    args: Record<string, unknown>,
+  ) {
+    const started = Date.now();
+    const skillName = typeof args.name === "string" ? args.name.trim() : "";
+    this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "load_skill", arguments: { name: skillName } });
+
+    const skill = session.customizations.skills.find((s) => s.name === skillName);
+    if (!skill) {
+      const available = session.customizations.skills.map((s) => s.name);
+      const errRes = {
+        callId: call.id,
+        tool: "load_skill",
+        status: "failed" as const,
+        error: `Skill not found: ${skillName}. Available skills: ${available.join(", ") || "none"}`,
+        durationMs: Date.now() - started,
+      };
+      this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "load_skill", status: "failed", durationMs: errRes.durationMs, result: errRes });
+      return errRes;
+    }
+
+    const res = {
+      callId: call.id,
+      tool: "load_skill",
+      status: "completed" as const,
+      name: skill.name,
+      scope: skill.scope,
+      path: skill.path,
+      content: skill.content,
+      durationMs: Date.now() - started,
+    };
+    this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "load_skill", status: "completed", durationMs: res.durationMs, result: res });
+    return res;
+  }
+
   private async executeDelegatedSubagent(
     parent: SessionState,
     call: { id: string; name: string; arguments: string },
@@ -535,13 +641,11 @@ export class AgentLoop {
       return errRes;
     }
 
-    const readOnlyTools = MODEL_TOOLS.filter((t) =>
-      ["list_files", "read_file", "search_code", "git_status", "git_diff"].includes(t.function.name),
-    );
+    const readOnlyTools = toolsForMode("plan").filter((t) => t.function.name !== "delegate_task");
     const subMessages: ChatMessage[] = [
       {
         role: "system",
-        content: `${systemPrompt(parent.workspace, "plan")}\n\nYou are a specialized read-only sub-agent acting as: ${role}. Complete the subtask concisely.`,
+        content: `${systemPrompt(parent.workspace, "plan", parent.customizations)}\n\nYou are a specialized read-only sub-agent acting as: ${role}. Complete the subtask concisely.`,
       },
       { role: "user", content: task },
     ];

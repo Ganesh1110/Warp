@@ -41,7 +41,7 @@ class FakeProvider implements ModelProvider {
   }
 
   async *stream(): AsyncIterable<never> {
-    return;
+    throw new Error("stream not implemented in FakeProvider");
   }
 }
 
@@ -145,5 +145,50 @@ describe("AgentLoop", () => {
 
     const messages = db.listMessages(sessionId);
     expect(messages.some((m) => m.role === "tool")).toBe(true);
+  });
+
+  it("blocks write_file in plan mode and only exposes read-only tools", async () => {
+    const db = new FakeDb() as unknown as Database;
+    let seenTools: string[] = [];
+    const provider: ModelProvider = {
+      config: { id: "fake", kind: "custom", label: "Fake", baseUrl: "http://fake", model: "fake-1" },
+      connect: async () => {},
+      listModels: async () => [],
+      getCapabilities: async () => ({ chat: true, streaming: true, tools: true, jsonMode: true, vision: false }),
+      healthCheck: async () => ({ ok: true }),
+      chat: async (_messages, options) => {
+        seenTools = (options?.tools ?? []).map((t) => t.function.name);
+        return { content: "Plan ready.", toolCalls: [], finishReason: "stop" };
+      },
+      async *stream() {
+        throw new Error("stream not implemented");
+      },
+    };
+
+    let finished = false;
+    const loop = new AgentLoop({
+      db,
+      getProvider: () => provider,
+      emit: (event) => {
+        if (event.event === "agent.completed" || event.event === "agent.error") finished = true;
+      },
+    });
+
+    loop.start(
+      { workspaceId: "w1", providerId: "fake", model: "fake-1", message: "Plan changes", mode: "plan" },
+      { id: "w1", path: workspace, name: "workspace" },
+    );
+
+    const deadline = Date.now() + 5000;
+    while (!finished && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    expect(finished).toBe(true);
+    expect(seenTools).toContain("read_file");
+    expect(seenTools).toContain("load_skill");
+    expect(seenTools).not.toContain("write_file");
+    expect(seenTools).not.toContain("apply_patch");
+    expect(seenTools).not.toContain("terminal_start");
   });
 });
