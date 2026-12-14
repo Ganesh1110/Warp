@@ -179,7 +179,7 @@ export class AgentLoop {
         text: `Retrieved project context: ${retrievedSources.join(", ")}`,
       });
     }
-    void this.run(session, input.maxSteps ?? 25);
+    void this.run(session, typeof input.maxSteps === "number" && input.maxSteps > 0 ? input.maxSteps : undefined);
     return session.id;
   }
 
@@ -240,11 +240,11 @@ export class AgentLoop {
     return session;
   }
 
-  private async run(session: SessionState, maxSteps: number): Promise<void> {
+  private async run(session: SessionState, maxSteps?: number): Promise<void> {
     let lastBatchFailed = false;
     try {
-      for (let step = 0; step < maxSteps; step += 1) {
-        if (session.status === "cancelled") break;
+      for (let step = 0; maxSteps === undefined || step < maxSteps; step += 1) {
+        if (session.status === "cancelled") return;
         const provider = this.deps.getProvider(session.providerId);
         if (!provider) throw new Error(`Provider not registered: ${session.providerId}`);
 
@@ -302,7 +302,9 @@ export class AgentLoop {
           });
         }
       }
-      this.finish(session, "failed", `Reached maximum of ${maxSteps} steps without completing.`);
+      if (maxSteps !== undefined) {
+        this.finish(session, "failed", `Reached maximum of ${maxSteps} steps without completing.`);
+      }
     } catch (error) {
       if ((session.status as SessionState["status"]) === "cancelled") {
         this.finish(session, "cancelled", "Task cancelled.");
