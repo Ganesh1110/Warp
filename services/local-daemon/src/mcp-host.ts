@@ -1,0 +1,274 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { collectAncestorDirs } from "./customizations.ts";
+
+export interface McpServerConfig {
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  eager?: boolean;
+  disabled?: boolean;
+}
+
+export interface McpToolSchema {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface McpServerInfo {
+  name: string;
+  eager: boolean;
+  connected: boolean;
+  tools: McpToolSchema[];
+}
+
+interface PendingRpc {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+class StdioMcpClient {
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private nextId = 1;
+  private buffer = "";
+  private readonly pending = new Map<number, PendingRpc>();
+  private initialized = false;
+  tools: McpToolSchema[] = [];
+
+  constructor(
+    readonly name: string,
+    readonly config: McpServerConfig,
+  ) {}
+
+  get connected(): boolean {
+    return this.proc !== null && !this.proc.killed && this.initialized;
+  }
+
+  async connect(timeoutMs = 10_000): Promise<void> {
+    if (this.connected) return;
+    this.proc = spawn(this.config.command, this.config.args ?? [], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, ...(this.config.env ?? {}) },
+    });
+
+    this.proc.stdout.setEncoding("utf8");
+    this.proc.stdout.on("data", (chunk: string) => this.onData(chunk));
+    this.proc.on("exit", () => {
+      this.initialized = false;
+      for (const [, p] of this.pending) {
+        clearTimeout(p.timer);
+        p.reject(new Error(`MCP server '${this.name}' exited`));
+      }
+      this.pending.clear();
+    });
+
+    await this.request(
+      "initialize",
+      {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "code-agent", version: "0.1.0" },
+      },
+      timeoutMs,
+    );
+    this.notify("notifications/initialized", {});
+    this.initialized = true;
+
+    const toolsResp = (await this.request("tools/list", {}, timeoutMs)) as { tools?: McpToolSchema[] } | undefined;
+    this.tools = Array.isArray(toolsResp?.tools) ? toolsResp.tools : [];
+  }
+
+  async callTool(toolName: string, args: Record<string, unknown>, timeoutMs = 30_000): Promise<unknown> {
+    if (!this.connected) await this.connect();
+    return this.request("tools/call", { name: toolName, arguments: args }, timeoutMs);
+  }
+
+  async listResources(timeoutMs = 10_000): Promise<unknown> {
+    if (!this.connected) await this.connect();
+    return this.request("resources/list", {}, timeoutMs);
+  }
+
+  async readResource(uri: string, timeoutMs = 15_000): Promise<unknown> {
+    if (!this.connected) await this.connect();
+    return this.request("resources/read", { uri }, timeoutMs);
+  }
+
+  close(): void {
+    this.initialized = false;
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error(`MCP server '${this.name}' closed`));
+    }
+    this.pending.clear();
+    if (this.proc && !this.proc.killed) {
+      this.proc.kill("SIGTERM");
+    }
+    this.proc = null;
+  }
+
+  private notify(method: string, params: Record<string, unknown>): void {
+    if (!this.proc?.stdin.writable) return;
+    this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+  }
+
+  private request(method: string, params: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
+    if (!this.proc?.stdin.writable) {
+      return Promise.reject(new Error(`MCP server '${this.name}' is not running`));
+    }
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`MCP request '${method}' timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.proc!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+  }
+
+  private onData(chunk: string): void {
+    this.buffer += chunk;
+    let idx = this.buffer.indexOf("\n");
+    while (idx !== -1) {
+      const line = this.buffer.slice(0, idx).trim();
+      this.buffer = this.buffer.slice(idx + 1);
+      if (line) {
+        try {
+          const msg = JSON.parse(line) as { id?: number; result?: unknown; error?: { message?: string } };
+          if (typeof msg.id === "number") {
+            const p = this.pending.get(msg.id);
+            if (p) {
+              this.pending.delete(msg.id);
+              clearTimeout(p.timer);
+              if (msg.error) p.reject(new Error(msg.error.message ?? "MCP error"));
+              else p.resolve(msg.result);
+            }
+          }
+        } catch {
+          // Ignore non-JSON lines on stdout
+        }
+      }
+      idx = this.buffer.indexOf("\n");
+    }
+  }
+}
+
+/**
+ * Discover `mcp_config.json` files from global `~/.gemini/config/` and workspace ancestors.
+ */
+export function loadMcpConfigs(
+  workspacePath: string,
+  globalConfigDir = join(homedir(), ".gemini", "config"),
+): Record<string, McpServerConfig> {
+  const merged: Record<string, McpServerConfig> = {};
+  const candidateFiles = [join(globalConfigDir, "mcp_config.json")];
+
+  for (const dir of collectAncestorDirs(workspacePath)) {
+    candidateFiles.push(join(dir, ".agents", "mcp_config.json"));
+    candidateFiles.push(join(dir, ".agent", "mcp_config.json"));
+    candidateFiles.push(join(dir, "mcp_config.json"));
+  }
+
+  for (const file of candidateFiles) {
+    if (!existsSync(file)) continue;
+    try {
+      const raw = JSON.parse(readFileSync(file, "utf8")) as { mcpServers?: Record<string, McpServerConfig> };
+      if (raw?.mcpServers && typeof raw.mcpServers === "object") {
+        for (const [name, cfg] of Object.entries(raw.mcpServers)) {
+          if (cfg && typeof cfg.command === "string" && !cfg.disabled) {
+            merged[name] = cfg;
+          } else if (cfg?.disabled) {
+            delete merged[name];
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed mcp_config.json
+    }
+  }
+
+  return merged;
+}
+
+/**
+ * Host managing stdio MCP servers with eager/lazy tool loading.
+ */
+export class McpHost {
+  private readonly clients = new Map<string, StdioMcpClient>();
+
+  configure(workspacePath: string, globalConfigDir?: string): void {
+    const configs = loadMcpConfigs(workspacePath, globalConfigDir);
+    for (const [name, client] of this.clients) {
+      if (!configs[name]) {
+        client.close();
+        this.clients.delete(name);
+      }
+    }
+    for (const [name, cfg] of Object.entries(configs)) {
+      if (!this.clients.has(name)) {
+        this.clients.set(name, new StdioMcpClient(name, cfg));
+      }
+    }
+  }
+
+  async connectEagerServers(): Promise<void> {
+    for (const client of this.clients.values()) {
+      if (client.config.eager) {
+        try {
+          await client.connect();
+        } catch {
+          // Non-fatal if an eager MCP server fails to boot
+        }
+      }
+    }
+  }
+
+  listServers(): McpServerInfo[] {
+    return Array.from(this.clients.values()).map((c) => ({
+      name: c.name,
+      eager: Boolean(c.config.eager),
+      connected: c.connected,
+      tools: c.tools,
+    }));
+  }
+
+  formatPromptIndex(): string {
+    const servers = this.listServers();
+    if (servers.length === 0) return "";
+    const lines = servers.map((s) => {
+      const toolSummary =
+        s.tools.length > 0 ? s.tools.map((t) => t.name).join(", ") : "lazy (connect on call_mcp_tool)";
+      return `- ${s.name} [${s.eager ? "eager" : "lazy"}]: ${toolSummary}`;
+    });
+    return `MCP SERVERS (use call_mcp_tool(serverName, toolName, arguments)):\n${lines.join("\n")}`;
+  }
+
+  async callTool(serverName: string, toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    const client = this.clients.get(serverName);
+    if (!client) throw new Error(`Unknown MCP server: ${serverName}`);
+    return client.callTool(toolName, args);
+  }
+
+  async listResources(serverName: string): Promise<unknown> {
+    const client = this.clients.get(serverName);
+    if (!client) throw new Error(`Unknown MCP server: ${serverName}`);
+    return client.listResources();
+  }
+
+  async readResource(serverName: string, uri: string): Promise<unknown> {
+    const client = this.clients.get(serverName);
+    if (!client) throw new Error(`Unknown MCP server: ${serverName}`);
+    return client.readResource(uri);
+  }
+
+  closeAll(): void {
+    for (const client of this.clients.values()) {
+      client.close();
+    }
+    this.clients.clear();
+  }
+}

@@ -1,0 +1,236 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import type { ChatMessage, DaemonEvent, ModelProvider, ToolName } from "@code-agent/agent-contracts";
+import { createExecutionRuntime, type ExecutionRuntime } from "@code-agent/execution-runtime";
+
+const execFileAsync = promisify(execFile);
+
+export type SubagentWorkspaceMode = "inherit" | "branch";
+export type SubagentStatus = "running" | "completed" | "failed" | "killed";
+
+export interface SubagentRecord {
+  id: string;
+  parentSessionId: string;
+  role: string;
+  task: string;
+  workspaceMode: SubagentWorkspaceMode;
+  workspacePath: string;
+  branchName?: string;
+  status: SubagentStatus;
+  summary?: string;
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+  abort: AbortController;
+}
+
+export interface LaunchSubagentInput {
+  parentSessionId: string;
+  parentWorkspacePath: string;
+  parentWorkspaceId: string;
+  provider: ModelProvider;
+  model: string;
+  role: string;
+  task: string;
+  systemPrompt: string;
+  tools: { type: string; function: { name: string; description: string; parameters: Record<string, unknown> } }[];
+  workspaceMode: SubagentWorkspaceMode;
+  async?: boolean;
+  maxSteps?: number;
+  emit: (event: DaemonEvent) => void;
+}
+
+async function createGitWorktree(repoRoot: string, id: string): Promise<{ path: string; branch: string }> {
+  const baseDir = join(tmpdir(), "code-agent-worktrees");
+  mkdirSync(baseDir, { recursive: true });
+  const wtPath = join(baseDir, id);
+  const branch = `code-agent/sub-${id.slice(0, 8)}`;
+  await execFileAsync("git", ["worktree", "add", "-b", branch, wtPath, "HEAD"], { cwd: repoRoot });
+  return { path: wtPath, branch };
+}
+
+async function removeGitWorktree(repoRoot: string, wtPath: string, branch?: string): Promise<void> {
+  try {
+    await execFileAsync("git", ["worktree", "remove", "--force", wtPath], { cwd: repoRoot });
+  } catch {
+    if (existsSync(wtPath)) {
+      rmSync(wtPath, { recursive: true, force: true });
+    }
+  }
+  if (branch) {
+    try {
+      await execFileAsync("git", ["branch", "-D", branch], { cwd: repoRoot });
+    } catch {
+      // Ignore if branch already deleted
+    }
+  }
+}
+
+export class SubagentManager {
+  private readonly subagents = new Map<string, SubagentRecord>();
+  private readonly repoRoots = new Map<string, string>();
+
+  async launch(input: LaunchSubagentInput): Promise<SubagentRecord> {
+    const id = randomUUID();
+    let workspacePath = input.parentWorkspacePath;
+    let branchName: string | undefined;
+
+    if (input.workspaceMode === "branch") {
+      const wt = await createGitWorktree(input.parentWorkspacePath, id);
+      workspacePath = wt.path;
+      branchName = wt.branch;
+      this.repoRoots.set(id, input.parentWorkspacePath);
+    }
+
+    const record: SubagentRecord = {
+      id,
+      parentSessionId: input.parentSessionId,
+      role: input.role,
+      task: input.task,
+      workspaceMode: input.workspaceMode,
+      workspacePath,
+      branchName,
+      status: "running",
+      startedAt: Date.now(),
+      abort: new AbortController(),
+    };
+    this.subagents.set(id, record);
+
+    input.emit({
+      event: "agent.subagent.updated",
+      sessionId: input.parentSessionId,
+      subagentId: id,
+      role: input.role,
+      status: "running",
+      workspaceMode: input.workspaceMode,
+    });
+
+    const runner = this.runSubagent(record, input);
+    if (!input.async) {
+      await runner;
+    } else {
+      void runner;
+    }
+    return record;
+  }
+
+  private async runSubagent(record: SubagentRecord, input: LaunchSubagentInput): Promise<void> {
+    let runtime: ExecutionRuntime | null = null;
+    try {
+      runtime = createExecutionRuntime({
+        workspaceRoot: record.workspacePath,
+        workspaceId: `${input.parentWorkspaceId}:sub:${record.id.slice(0, 8)}`,
+        policy:
+          record.workspaceMode === "branch"
+            ? { "fs.read": "allow", "fs.write": "allow", "process.exec": "allow", "git.read": "allow", "git.write": "ask", "net.access": "deny" }
+            : { "fs.read": "allow", "fs.write": "deny", "process.exec": "deny", "git.read": "allow", "git.write": "deny", "net.access": "deny" },
+      });
+
+      const messages: ChatMessage[] = [
+        { role: "system", content: input.systemPrompt },
+        { role: "user", content: input.task },
+      ];
+
+      const maxSteps = input.maxSteps ?? 8;
+      let summary = "";
+      for (let i = 0; i < maxSteps; i += 1) {
+        if (record.abort.signal.aborted) {
+          record.status = "killed";
+          record.finishedAt = Date.now();
+          return;
+        }
+        const resp = await input.provider.chat(messages, {
+          model: input.model,
+          tools: input.tools,
+          maxOutputTokens: 4096,
+          signal: record.abort.signal,
+        });
+        if (!resp.toolCalls.length) {
+          summary = resp.content || "Subtask completed.";
+          break;
+        }
+        messages.push({ role: "assistant", content: resp.content, toolCalls: resp.toolCalls });
+        for (const sc of resp.toolCalls) {
+          let sArgs: Record<string, unknown> = {};
+          try {
+            sArgs = JSON.parse(sc.arguments || "{}") as Record<string, unknown>;
+          } catch {}
+          const sRes = await runtime.executor.execute(
+            { id: sc.id, tool: sc.name as ToolName, arguments: sArgs },
+            { sessionId: input.parentSessionId, workspaceId: input.parentWorkspaceId },
+          );
+          messages.push({ role: "tool", content: JSON.stringify(sRes), toolCallId: sc.id, name: sc.name });
+        }
+      }
+
+      if (!summary) summary = "Sub-agent reached step limit without final summary.";
+      record.status = "completed";
+      record.summary = summary;
+      record.finishedAt = Date.now();
+
+      input.emit({
+        event: "agent.subagent.updated",
+        sessionId: input.parentSessionId,
+        subagentId: record.id,
+        role: record.role,
+        status: "completed",
+        workspaceMode: record.workspaceMode,
+        summary,
+      });
+    } catch (error) {
+      if (record.abort.signal.aborted) {
+        record.status = "killed";
+      } else {
+        record.status = "failed";
+        record.error = error instanceof Error ? error.message : String(error);
+      }
+      record.finishedAt = Date.now();
+      input.emit({
+        event: "agent.subagent.updated",
+        sessionId: input.parentSessionId,
+        subagentId: record.id,
+        role: record.role,
+        status: record.status,
+        workspaceMode: record.workspaceMode,
+        summary: record.error,
+      });
+    } finally {
+      runtime?.processManager.stopAll();
+    }
+  }
+
+  list(parentSessionId?: string): Omit<SubagentRecord, "abort">[] {
+    const out: Omit<SubagentRecord, "abort">[] = [];
+    for (const s of this.subagents.values()) {
+      if (parentSessionId && s.parentSessionId !== parentSessionId) continue;
+      const { abort: _abort, ...rest } = s;
+      out.push(rest);
+    }
+    return out;
+  }
+
+  get(subagentId: string): Omit<SubagentRecord, "abort"> | undefined {
+    const s = this.subagents.get(subagentId);
+    if (!s) return undefined;
+    const { abort: _abort, ...rest } = s;
+    return rest;
+  }
+
+  async kill(subagentId: string): Promise<boolean> {
+    const s = this.subagents.get(subagentId);
+    if (!s) return false;
+    s.abort.abort();
+    s.status = "killed";
+    s.finishedAt = Date.now();
+    const repoRoot = this.repoRoots.get(subagentId);
+    if (repoRoot && s.workspaceMode === "branch") {
+      await removeGitWorktree(repoRoot, s.workspacePath, s.branchName);
+      this.repoRoots.delete(subagentId);
+    }
+    return true;
+  }
+}

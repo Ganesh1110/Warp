@@ -9,11 +9,13 @@ import { ChildProcessSpawner, FileTools, GitManager, ProcessManager, TOOL_DEFINI
 import { DEFAULT_TESTS, runCompatibilitySuite } from "@code-agent/compatibility-tests";
 import { Database } from "./db.ts";
 import { getWorkspaceDiagnostics } from "./diagnostics.ts";
+import { McpHost } from "./mcp-host.ts";
 import { WorkspaceManager } from "./workspace-manager.ts";
 import { AgentLoop } from "./agent-loop.ts";
 import { HybridRetriever, ProjectIndexer } from "./project-intelligence.ts";
 import { generateRepoMap } from "./repo-map.ts";
 import { SnapshotManager } from "./snapshot-manager.ts";
+import { SubagentManager } from "./subagent-manager.ts";
 
 export interface ServerOptions {
   port?: number;
@@ -41,6 +43,8 @@ export class DaemonServer {
   private readonly indexer: ProjectIndexer;
   private readonly retriever: HybridRetriever;
   private readonly snapshots = new SnapshotManager();
+  private readonly mcp = new McpHost();
+  private readonly subagents = new SubagentManager();
   private readonly userProcesses: ProcessManager;
   private readonly startedAt = Date.now();
   private readonly secretsPath: string | null;
@@ -81,6 +85,8 @@ export class DaemonServer {
       getProvider: (id) => this.registry.get(id),
       emit: (event) => this.broadcast({ kind: "event", event }),
       snapshots: this.snapshots,
+      mcp: this.mcp,
+      subagents: this.subagents,
     });
 
     this.http = createServer((req, res) => this.handleHttp(req, res));
@@ -103,6 +109,7 @@ export class DaemonServer {
   }
 
   async stop(): Promise<void> {
+    this.mcp.closeAll();
     for (const ws of this.clients) ws.close();
     await new Promise<void>((resolvePromise) => this.wss.close(() => resolvePromise()));
     await new Promise<void>((resolvePromise) => this.http.close(() => resolvePromise()));
@@ -542,6 +549,17 @@ export class DaemonServer {
       }
       case "session.delete":
         return { ok: this.db.deleteSession(String(params.sessionId)) };
+      case "mcp.list": {
+        if (typeof params.projectId === "string") {
+          const project = this.db.getProject(params.projectId);
+          if (project) this.mcp.configure(project.rootPath);
+        }
+        return this.mcp.listServers();
+      }
+      case "subagents.list":
+        return this.subagents.list(typeof params.sessionId === "string" ? params.sessionId : undefined);
+      case "subagents.kill":
+        return { ok: await this.subagents.kill(String(params.subagentId)) };
       default:
         throw new Error(`Unknown method: ${request.method}`);
     }

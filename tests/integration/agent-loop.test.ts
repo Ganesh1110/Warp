@@ -191,4 +191,62 @@ describe("AgentLoop", () => {
     expect(seenTools).not.toContain("apply_patch");
     expect(seenTools).not.toContain("terminal_start");
   });
+
+  it("emits agent.focus and agent.steps events when update_focus and update_steps are called", async () => {
+    const db = new FakeDb() as unknown as Database;
+    let calls = 0;
+    const provider: ModelProvider = {
+      config: { id: "fake", kind: "custom", label: "Fake", baseUrl: "http://fake", model: "fake-1" },
+      connect: async () => {},
+      listModels: async () => [],
+      getCapabilities: async () => ({ chat: true, streaming: true, tools: true, jsonMode: true, vision: false }),
+      healthCheck: async () => ({ ok: true }),
+      chat: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              { id: "f1", name: "update_focus", arguments: JSON.stringify({ focus: "Checking repo structure" }) },
+              {
+                id: "s1",
+                name: "update_steps",
+                arguments: JSON.stringify({ steps: [{ title: "Inspect repo", status: "in_progress" }] }),
+              },
+            ],
+            finishReason: "tool_calls",
+          };
+        }
+        return { content: "All done.", toolCalls: [], finishReason: "stop" };
+      },
+      async *stream() {
+        throw new Error("stream not implemented");
+      },
+    };
+
+    const events: string[] = [];
+    let finished = false;
+    const loop = new AgentLoop({
+      db,
+      getProvider: () => provider,
+      emit: (event) => {
+        events.push(event.event);
+        if (event.event === "agent.completed" || event.event === "agent.error") finished = true;
+      },
+    });
+
+    loop.start(
+      { workspaceId: "w1", providerId: "fake", model: "fake-1", message: "Inspect", mode: "plan" },
+      { id: "w1", path: workspace, name: "workspace" },
+    );
+
+    const deadline = Date.now() + 5000;
+    while (!finished && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    expect(finished).toBe(true);
+    expect(events).toContain("agent.focus");
+    expect(events).toContain("agent.steps");
+  });
 });

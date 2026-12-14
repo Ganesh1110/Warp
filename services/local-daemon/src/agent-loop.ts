@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ChatMessage, DaemonEvent, ModelProvider, ModelToolCall, ToolCall, ToolName } from "@code-agent/agent-contracts";
+import { AgentStep, type ChatMessage, type DaemonEvent, type ModelProvider, type ModelToolCall, type ToolCall, type ToolName } from "@code-agent/agent-contracts";
 import { createExecutionRuntime, TOOL_DEFINITIONS, type ExecutionRuntime } from "@code-agent/execution-runtime";
 import type { ApprovalContext } from "@code-agent/execution-runtime";
 import type { PermissionPolicy } from "@code-agent/permission-engine";
@@ -7,9 +7,11 @@ import { compactMessages } from "./compaction.ts";
 import { discoverCustomizations, formatCustomizationsPrompt, type CustomizationBundle } from "./customizations.ts";
 import type { Database } from "./db.ts";
 import { getWorkspaceDiagnostics, isDiagnosticSupportedFile } from "./diagnostics.ts";
+import { McpHost } from "./mcp-host.ts";
 import { HybridRetriever } from "./project-intelligence.ts";
 import { generateRepoMap } from "./repo-map.ts";
 import { SnapshotManager } from "./snapshot-manager.ts";
+import { SubagentManager } from "./subagent-manager.ts";
 import type { Workspace } from "./workspace-manager.ts";
 
 export type AgentMode = "plan" | "build";
@@ -30,6 +32,8 @@ export interface AgentDeps {
   getProvider: (id: string) => ModelProvider | undefined;
   emit: (event: DaemonEvent) => void;
   snapshots?: SnapshotManager;
+  mcp?: McpHost;
+  subagents?: SubagentManager;
 }
 
 export interface StartAgentInput {
@@ -134,6 +138,97 @@ const GET_DIAGNOSTICS_TOOL_DEF = {
   },
 };
 
+const UPDATE_FOCUS_TOOL_DEF = {
+  type: "function",
+  function: {
+    name: "update_focus",
+    description: "Update the live status summary shown to the user while working (3-8 words).",
+    parameters: {
+      type: "object",
+      properties: {
+        focus: { type: "string", description: "Concise present-participle phrase describing current goal." },
+      },
+      required: ["focus"],
+    },
+  },
+};
+
+const UPDATE_STEPS_TOOL_DEF = {
+  type: "function",
+  function: {
+    name: "update_steps",
+    description: "Publish or update the ordered checklist of steps for the current task.",
+    parameters: {
+      type: "object",
+      properties: {
+        steps: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              status: { type: "string", enum: ["pending", "in_progress", "done", "skipped", "failed"] },
+            },
+            required: ["title", "status"],
+          },
+        },
+      },
+      required: ["steps"],
+    },
+  },
+};
+
+const CALL_MCP_TOOL_DEF = {
+  type: "function",
+  function: {
+    name: "call_mcp_tool",
+    description: "Invoke a tool on a configured MCP server from mcp_config.json.",
+    parameters: {
+      type: "object",
+      properties: {
+        serverName: { type: "string" },
+        toolName: { type: "string" },
+        arguments: { type: "object" },
+      },
+      required: ["serverName", "toolName"],
+    },
+  },
+};
+
+const INVOKE_SUBAGENT_TOOL_DEF = {
+  type: "function",
+  function: {
+    name: "invoke_subagent",
+    description: "Launch a subagent with optional async background execution and git worktree ('branch') isolation.",
+    parameters: {
+      type: "object",
+      properties: {
+        role: { type: "string" },
+        task: { type: "string" },
+        workspace: { type: "string", enum: ["inherit", "branch"] },
+        async: { type: "boolean" },
+      },
+      required: ["role", "task"],
+    },
+  },
+};
+
+const MANAGE_SUBAGENTS_TOOL_DEF = {
+  type: "function",
+  function: {
+    name: "manage_subagents",
+    description: "List, inspect, or kill running subagents and clean up worktrees.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "get", "kill"] },
+        subagentId: { type: "string" },
+      },
+      required: ["action"],
+    },
+  },
+};
+
 const MODEL_TOOLS = [
   ...TOOL_DEFINITIONS.map((t) => ({
     type: "function",
@@ -143,6 +238,11 @@ const MODEL_TOOLS = [
   LOAD_SKILL_TOOL_DEF,
   REPO_MAP_TOOL_DEF,
   GET_DIAGNOSTICS_TOOL_DEF,
+  UPDATE_FOCUS_TOOL_DEF,
+  UPDATE_STEPS_TOOL_DEF,
+  CALL_MCP_TOOL_DEF,
+  INVOKE_SUBAGENT_TOOL_DEF,
+  MANAGE_SUBAGENTS_TOOL_DEF,
 ];
 
 const PLAN_MODE_TOOL_NAMES = new Set([
@@ -155,6 +255,9 @@ const PLAN_MODE_TOOL_NAMES = new Set([
   "load_skill",
   "repo_map",
   "get_diagnostics",
+  "update_focus",
+  "update_steps",
+  "manage_subagents",
 ]);
 
 function toolsForMode(mode: AgentMode) {
@@ -214,9 +317,13 @@ function systemPrompt(
 export class AgentLoop {
   private readonly sessions = new Map<string, SessionState>();
   private readonly snapshots: SnapshotManager;
+  private readonly mcp: McpHost;
+  private readonly subagents: SubagentManager;
 
   constructor(private readonly deps: AgentDeps) {
     this.snapshots = deps.snapshots ?? new SnapshotManager();
+    this.mcp = deps.mcp ?? new McpHost();
+    this.subagents = deps.subagents ?? new SubagentManager();
   }
 
   start(input: StartAgentInput, workspace: Workspace): string {
@@ -225,7 +332,11 @@ export class AgentLoop {
     const mode: AgentMode = input.mode ?? "build";
     const policyMode: ExecutionPolicyMode = input.policyMode ?? "review";
     const customizations = discoverCustomizations({ workspacePath: workspace.path });
+    this.mcp.configure(workspace.path);
+    void this.mcp.connectEagerServers();
+    const mcpIndex = this.mcp.formatPromptIndex();
     const { contextText, retrievedSources } = this.buildProjectContext(workspace, input.message);
+    const fullContext = [mcpIndex, contextText].filter(Boolean).join("\n\n");
 
     let sessionId = input.sessionId;
     let session = sessionId ? this.sessions.get(sessionId) : undefined;
@@ -246,7 +357,7 @@ export class AgentLoop {
         mode,
         policyMode,
         customizations,
-        messages: [{ role: "system", content: systemPrompt(workspace, mode, customizations, contextText) }, ...history],
+        messages: [{ role: "system", content: systemPrompt(workspace, mode, customizations, fullContext) }, ...history],
       });
     }
 
@@ -266,7 +377,7 @@ export class AgentLoop {
         mode,
         policyMode,
         customizations,
-        messages: [{ role: "system", content: systemPrompt(workspace, mode, customizations, contextText) }],
+        messages: [{ role: "system", content: systemPrompt(workspace, mode, customizations, fullContext) }],
       });
     }
 
@@ -274,7 +385,7 @@ export class AgentLoop {
     session.policyMode = policyMode;
     session.customizations = customizations;
     if (session.messages[0]?.role === "system") {
-      session.messages[0].content = systemPrompt(workspace, mode, customizations, contextText);
+      session.messages[0].content = systemPrompt(workspace, mode, customizations, fullContext);
     }
     session.status = "running";
     session.abort = new AbortController();
@@ -582,6 +693,104 @@ export class AgentLoop {
       const res = { callId: call.id, tool: "get_diagnostics", status: "completed" as const, ...diagRes, durationMs: Date.now() - started };
       this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "get_diagnostics", status: "completed", durationMs: res.durationMs, result: res });
       return res;
+    }
+
+    if (call.name === "update_focus") {
+      const focus = typeof args.focus === "string" ? args.focus.trim() : "";
+      this.deps.emit({ event: "agent.focus", sessionId: session.id, focus });
+      return { callId: call.id, tool: "update_focus", status: "completed" as const, focus, durationMs: 0 };
+    }
+
+    if (call.name === "update_steps") {
+      const rawSteps = Array.isArray(args.steps) ? args.steps : [];
+      const steps = rawSteps
+        .map((s) => AgentStep.safeParse(s))
+        .filter((r) => r.success)
+        .map((r) => r.data);
+      this.deps.emit({ event: "agent.steps", sessionId: session.id, steps });
+      return { callId: call.id, tool: "update_steps", status: "completed" as const, steps, durationMs: 0 };
+    }
+
+    if (call.name === "call_mcp_tool") {
+      const started = Date.now();
+      const serverName = typeof args.serverName === "string" ? args.serverName : "";
+      const toolName = typeof args.toolName === "string" ? args.toolName : "";
+      const mcpArgs = args.arguments && typeof args.arguments === "object" ? (args.arguments as Record<string, unknown>) : {};
+      this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "call_mcp_tool", arguments: args });
+      try {
+        const output = await this.mcp.callTool(serverName, toolName, mcpArgs);
+        const res = { callId: call.id, tool: "call_mcp_tool", status: "completed" as const, output, durationMs: Date.now() - started };
+        this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "call_mcp_tool", status: "completed", durationMs: res.durationMs, result: res });
+        return res;
+      } catch (err) {
+        const errRes = { callId: call.id, tool: "call_mcp_tool", status: "failed" as const, error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - started };
+        this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "call_mcp_tool", status: "failed", durationMs: errRes.durationMs, result: errRes });
+        return errRes;
+      }
+    }
+
+    if (call.name === "invoke_subagent") {
+      const started = Date.now();
+      const role = typeof args.role === "string" && args.role.trim() ? args.role.trim() : "Sub-Agent";
+      const task = typeof args.task === "string" ? args.task : "";
+      const workspaceMode = args.workspace === "branch" ? "branch" : "inherit";
+      const isAsync = Boolean(args.async);
+      const provider = this.deps.getProvider(session.providerId);
+      if (!provider) {
+        return { callId: call.id, tool: "invoke_subagent", status: "failed" as const, error: "Provider not found", durationMs: 0 };
+      }
+      if (session.mode === "plan" && workspaceMode === "branch") {
+        return { callId: call.id, tool: "invoke_subagent", status: "denied" as const, error: "Branch worktree subagents are disabled in plan mode.", durationMs: 0 };
+      }
+      this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "invoke_subagent", arguments: args });
+      try {
+        const tools = workspaceMode === "branch" ? toolsForMode("build") : toolsForMode("plan").filter((t) => t.function.name !== "delegate_task" && t.function.name !== "invoke_subagent");
+        const rec = await this.subagents.launch({
+          parentSessionId: session.id,
+          parentWorkspacePath: session.workspace.path,
+          parentWorkspaceId: session.workspace.id,
+          provider,
+          model: session.model,
+          role,
+          task,
+          systemPrompt: `${systemPrompt(session.workspace, workspaceMode === "branch" ? "build" : "plan", session.customizations)}\n\nYou are a subagent acting as: ${role}.`,
+          tools,
+          workspaceMode,
+          async: isAsync,
+          emit: this.deps.emit,
+        });
+        const res = {
+          callId: call.id,
+          tool: "invoke_subagent",
+          status: "completed" as const,
+          subagentId: rec.id,
+          subagentStatus: rec.status,
+          workspaceMode: rec.workspaceMode,
+          workspacePath: rec.workspacePath,
+          branchName: rec.branchName,
+          summary: rec.summary,
+          durationMs: Date.now() - started,
+        };
+        this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "invoke_subagent", status: "completed", durationMs: res.durationMs, result: res });
+        return res;
+      } catch (err) {
+        const errRes = { callId: call.id, tool: "invoke_subagent", status: "failed" as const, error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - started };
+        this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "invoke_subagent", status: "failed", durationMs: errRes.durationMs, result: errRes });
+        return errRes;
+      }
+    }
+
+    if (call.name === "manage_subagents") {
+      const action = typeof args.action === "string" ? args.action : "list";
+      const subagentId = typeof args.subagentId === "string" ? args.subagentId : "";
+      if (action === "kill" && subagentId) {
+        const killed = await this.subagents.kill(subagentId);
+        return { callId: call.id, tool: "manage_subagents", status: "completed" as const, killed, durationMs: 0 };
+      }
+      if (action === "get" && subagentId) {
+        return { callId: call.id, tool: "manage_subagents", status: "completed" as const, subagent: this.subagents.get(subagentId) ?? null, durationMs: 0 };
+      }
+      return { callId: call.id, tool: "manage_subagents", status: "completed" as const, subagents: this.subagents.list(session.id), durationMs: 0 };
     }
 
     if (session.mode === "plan" && !PLAN_MODE_TOOL_NAMES.has(call.name)) {
