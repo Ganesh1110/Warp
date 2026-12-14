@@ -8,9 +8,12 @@ import { ProviderRegistry } from "@code-agent/model-adapters";
 import { ChildProcessSpawner, FileTools, GitManager, ProcessManager, TOOL_DEFINITIONS } from "@code-agent/execution-runtime";
 import { DEFAULT_TESTS, runCompatibilitySuite } from "@code-agent/compatibility-tests";
 import { Database } from "./db.ts";
+import { getWorkspaceDiagnostics } from "./diagnostics.ts";
 import { WorkspaceManager } from "./workspace-manager.ts";
 import { AgentLoop } from "./agent-loop.ts";
 import { HybridRetriever, ProjectIndexer } from "./project-intelligence.ts";
+import { generateRepoMap } from "./repo-map.ts";
+import { SnapshotManager } from "./snapshot-manager.ts";
 
 export interface ServerOptions {
   port?: number;
@@ -37,6 +40,7 @@ export class DaemonServer {
   private readonly agents: AgentLoop;
   private readonly indexer: ProjectIndexer;
   private readonly retriever: HybridRetriever;
+  private readonly snapshots = new SnapshotManager();
   private readonly userProcesses: ProcessManager;
   private readonly startedAt = Date.now();
   private readonly secretsPath: string | null;
@@ -76,6 +80,7 @@ export class DaemonServer {
       db: this.db,
       getProvider: (id) => this.registry.get(id),
       emit: (event) => this.broadcast({ kind: "event", event }),
+      snapshots: this.snapshots,
     });
 
     this.http = createServer((req, res) => this.handleHttp(req, res));
@@ -349,6 +354,44 @@ export class DaemonServer {
         const gm = new GitManager(project.rootPath);
         await gm.restoreCheckpoint(cp.git_ref);
         return { ok: true, gitRef: cp.git_ref };
+      }
+      case "project.undo": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const ws = await this.workspaces.open(project.rootPath);
+        const res = await this.snapshots.undo(ws.id, new GitManager(project.rootPath));
+        if (!res) throw new Error("Nothing to undo");
+        return res;
+      }
+      case "project.redo": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const ws = await this.workspaces.open(project.rootPath);
+        const res = await this.snapshots.redo(ws.id, new GitManager(project.rootPath));
+        if (!res) throw new Error("Nothing to redo");
+        return res;
+      }
+      case "project.snapshots": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const ws = await this.workspaces.open(project.rootPath);
+        return this.snapshots.list(ws.id);
+      }
+      case "project.repoMap": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        return generateRepoMap({
+          workspacePath: project.rootPath,
+          subPath: typeof params.subPath === "string" ? params.subPath : undefined,
+          query: typeof params.query === "string" ? params.query : undefined,
+          maxChars: typeof params.maxChars === "number" ? params.maxChars : undefined,
+        });
+      }
+      case "project.diagnostics": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const files = Array.isArray(params.files) ? params.files.filter((f): f is string => typeof f === "string") : undefined;
+        return getWorkspaceDiagnostics(project.rootPath, files);
       }
       case "terminal.exec": {
         const project = this.db.getProject(String(params.projectId));

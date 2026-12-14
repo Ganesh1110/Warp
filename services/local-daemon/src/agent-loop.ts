@@ -6,7 +6,10 @@ import type { PermissionPolicy } from "@code-agent/permission-engine";
 import { compactMessages } from "./compaction.ts";
 import { discoverCustomizations, formatCustomizationsPrompt, type CustomizationBundle } from "./customizations.ts";
 import type { Database } from "./db.ts";
+import { getWorkspaceDiagnostics, isDiagnosticSupportedFile } from "./diagnostics.ts";
 import { HybridRetriever } from "./project-intelligence.ts";
+import { generateRepoMap } from "./repo-map.ts";
+import { SnapshotManager } from "./snapshot-manager.ts";
 import type { Workspace } from "./workspace-manager.ts";
 
 export type AgentMode = "plan" | "build";
@@ -26,6 +29,7 @@ export interface AgentDeps {
   db: Database;
   getProvider: (id: string) => ModelProvider | undefined;
   emit: (event: DaemonEvent) => void;
+  snapshots?: SnapshotManager;
 }
 
 export interface StartAgentInput {
@@ -94,6 +98,42 @@ const LOAD_SKILL_TOOL_DEF = {
   },
 };
 
+const REPO_MAP_TOOL_DEF = {
+  type: "function",
+  function: {
+    name: "repo_map",
+    description: "Generate a compact AST/structural map of files, classes, functions, and types in the workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Optional subdirectory relative to workspace root." },
+        query: { type: "string", description: "Optional keywords to prioritize matching files and symbols." },
+        maxChars: { type: "integer", description: "Optional character budget (default 6000)." },
+      },
+      required: [],
+    },
+  },
+};
+
+const GET_DIAGNOSTICS_TOOL_DEF = {
+  type: "function",
+  function: {
+    name: "get_diagnostics",
+    description: "Run TypeScript/JavaScript compiler diagnostics (syntax and type errors) on specific files or the workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of workspace-relative file paths to check.",
+        },
+      },
+      required: [],
+    },
+  },
+};
+
 const MODEL_TOOLS = [
   ...TOOL_DEFINITIONS.map((t) => ({
     type: "function",
@@ -101,6 +141,8 @@ const MODEL_TOOLS = [
   })),
   DELEGATE_TOOL_DEF,
   LOAD_SKILL_TOOL_DEF,
+  REPO_MAP_TOOL_DEF,
+  GET_DIAGNOSTICS_TOOL_DEF,
 ];
 
 const PLAN_MODE_TOOL_NAMES = new Set([
@@ -111,6 +153,8 @@ const PLAN_MODE_TOOL_NAMES = new Set([
   "git_diff",
   "delegate_task",
   "load_skill",
+  "repo_map",
+  "get_diagnostics",
 ]);
 
 function toolsForMode(mode: AgentMode) {
@@ -169,8 +213,11 @@ function systemPrompt(
 
 export class AgentLoop {
   private readonly sessions = new Map<string, SessionState>();
+  private readonly snapshots: SnapshotManager;
 
-  constructor(private readonly deps: AgentDeps) {}
+  constructor(private readonly deps: AgentDeps) {
+    this.snapshots = deps.snapshots ?? new SnapshotManager();
+  }
 
   start(input: StartAgentInput, workspace: Workspace): string {
     const provider = this.deps.getProvider(input.providerId);
@@ -249,11 +296,17 @@ export class AgentLoop {
   }
 
   private buildProjectContext(workspace: Workspace, query: string): { contextText: string; retrievedSources: string[] } {
-    const project = this.deps.db.getProjectByPath?.(workspace.path);
-    if (!project) return { contextText: "", retrievedSources: [] };
-
     const parts: string[] = [];
     const retrievedSources: string[] = [];
+
+    const repoMap = generateRepoMap({ workspacePath: workspace.path, query, maxChars: 3500 });
+    if (repoMap.map) {
+      parts.push(`Repository Structural Map (AST):\n${repoMap.map}`);
+      retrievedSources.push("repo-map");
+    }
+
+    const project = this.deps.db.getProjectByPath?.(workspace.path);
+    if (!project) return { contextText: parts.join("\n\n"), retrievedSources };
 
     if (project.instructions?.trim()) {
       parts.push(`Project Custom Instructions:\n${project.instructions.trim()}`);
@@ -318,6 +371,7 @@ export class AgentLoop {
 
         await this.maybeCompactSession(provider, session);
         const response = await this.streamModelTurn(provider, session);
+        session.checkpointCreated = false;
 
         if (!response.toolCalls.length) {
           session.messages.push({ role: "assistant", content: response.content });
@@ -508,6 +562,28 @@ export class AgentLoop {
       return this.executeLoadSkill(session, call, args);
     }
 
+    if (call.name === "repo_map") {
+      const started = Date.now();
+      const subPath = typeof args.path === "string" ? args.path : undefined;
+      const query = typeof args.query === "string" ? args.query : undefined;
+      const maxChars = typeof args.maxChars === "number" ? args.maxChars : undefined;
+      this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "repo_map", arguments: args });
+      const mapRes = generateRepoMap({ workspacePath: session.workspace.path, subPath, query, maxChars });
+      const res = { callId: call.id, tool: "repo_map", status: "completed" as const, ...mapRes, durationMs: Date.now() - started };
+      this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "repo_map", status: "completed", durationMs: res.durationMs, result: res });
+      return res;
+    }
+
+    if (call.name === "get_diagnostics") {
+      const started = Date.now();
+      const files = Array.isArray(args.files) ? args.files.filter((f): f is string => typeof f === "string") : undefined;
+      this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "get_diagnostics", arguments: args });
+      const diagRes = getWorkspaceDiagnostics(session.workspace.path, files);
+      const res = { callId: call.id, tool: "get_diagnostics", status: "completed" as const, ...diagRes, durationMs: Date.now() - started };
+      this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "get_diagnostics", status: "completed", durationMs: res.durationMs, result: res });
+      return res;
+    }
+
     if (session.mode === "plan" && !PLAN_MODE_TOOL_NAMES.has(call.name)) {
       const denied = {
         callId: call.id,
@@ -524,13 +600,17 @@ export class AgentLoop {
     if ((call.name === "write_file" || call.name === "apply_patch") && !session.checkpointCreated) {
       session.checkpointCreated = true;
       try {
-        if (await session.runtime.gitManager.isRepo()) {
-          const cp = await session.runtime.gitManager.createCheckpoint(`Before ${call.name} (${session.id.slice(0, 8)})`);
-          this.deps.db.createCheckpoint({ workspaceId: session.workspace.id, gitRef: cp.ref, label: cp.label });
+        const snap = await this.snapshots.capture(
+          session.workspace.id,
+          session.runtime.gitManager,
+          `Before ${call.name} (${session.id.slice(0, 8)})`,
+        );
+        if (snap) {
+          this.deps.db.createCheckpoint?.({ workspaceId: session.workspace.id, gitRef: snap.ref, label: snap.label });
           this.deps.emit({
             event: "agent.thought",
             sessionId: session.id,
-            text: `Created safety checkpoint: ${cp.label}`,
+            text: `Created safety snapshot: ${snap.label}`,
           });
         }
       } catch {
@@ -552,6 +632,24 @@ export class AgentLoop {
       workspaceId: session.workspace.id,
     });
 
+    // Post-edit diagnostics feedback (LSP-style) for TS/JS files
+    let finalResult: typeof result & { diagnostics?: unknown } = result;
+    if (
+      (call.name === "write_file" || call.name === "apply_patch") &&
+      result.status === "completed" &&
+      typeof args.path === "string" &&
+      isDiagnosticSupportedFile(args.path)
+    ) {
+      try {
+        const diag = getWorkspaceDiagnostics(session.workspace.path, [args.path], 15);
+        if (diag.errorCount > 0 || diag.warningCount > 0) {
+          finalResult = { ...result, diagnostics: diag };
+        }
+      } catch {
+        // Non-fatal diagnostics check
+      }
+    }
+
     this.deps.emit({
       event: "agent.tool.finished",
       sessionId: session.id,
@@ -559,7 +657,7 @@ export class AgentLoop {
       tool: call.name,
       status: result.status,
       durationMs: result.durationMs,
-      result,
+      result: finalResult,
     });
 
     this.deps.db.recordToolCall({
@@ -569,10 +667,10 @@ export class AgentLoop {
       args: call.arguments,
       status: result.status,
       durationMs: result.durationMs,
-      result: JSON.stringify(result).slice(0, 4000),
+      result: JSON.stringify(finalResult).slice(0, 4000),
     });
 
-    return result;
+    return finalResult;
   }
 
   private executeLoadSkill(
