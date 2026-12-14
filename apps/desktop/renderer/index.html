@@ -142,6 +142,11 @@
                         <option value="build">Mode: Build</option>
                         <option value="plan">Mode: Plan</option>
                       </select>
+                      <select class="select-compact" id="composerPolicySelect" aria-label="Approval Policy">
+                        <option value="review">Policy: Request Review</option>
+                        <option value="auto">Policy: Auto</option>
+                        <option value="turbo">Policy: Turbo</option>
+                      </select>
                       <select class="select-compact" id="composerModelSelect" aria-label="Model Selection">
                         <option value="">Select model...</option>
                       </select>
@@ -387,6 +392,14 @@
                 <select class="input-sm" id="cfgDefaultModeSelect">
                   <option value="build">Build (Read, Edit, Run Commands)</option>
                   <option value="plan">Plan (Read-Only Planning)</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="cfgPolicyModeSelect">Execution Approval Policy</label>
+                <select class="input-sm" id="cfgPolicyModeSelect">
+                  <option value="review">Request Review (Ask for writes &amp; commands)</option>
+                  <option value="auto">Auto (Auto-edit files, ask destructive)</option>
+                  <option value="turbo">Turbo (Auto-approve workspace &amp; commands)</option>
                 </select>
               </div>
               <div class="field-group">

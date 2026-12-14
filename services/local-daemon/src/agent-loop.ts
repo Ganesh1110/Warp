@@ -10,6 +10,17 @@ import { HybridRetriever } from "./project-intelligence.ts";
 import type { Workspace } from "./workspace-manager.ts";
 
 export type AgentMode = "plan" | "build";
+export type ExecutionPolicyMode = "review" | "auto" | "turbo";
+
+function policyForMode(mode: ExecutionPolicyMode): Partial<PermissionPolicy> {
+  if (mode === "turbo") {
+    return { "fs.read": "allow", "fs.write": "allow", "process.exec": "allow", "git.read": "allow", "git.write": "allow", "net.access": "allow" };
+  }
+  if (mode === "auto") {
+    return { "fs.read": "allow", "fs.write": "allow", "process.exec": "allow", "git.read": "allow", "git.write": "ask", "net.access": "ask" };
+  }
+  return { "fs.read": "allow", "fs.write": "ask", "process.exec": "ask", "git.read": "allow", "git.write": "ask", "net.access": "ask" };
+}
 
 export interface AgentDeps {
   db: Database;
@@ -24,6 +35,7 @@ export interface StartAgentInput {
   model: string;
   message: string;
   mode?: AgentMode;
+  policyMode?: ExecutionPolicyMode;
   maxSteps?: number;
 }
 
@@ -38,6 +50,7 @@ interface SessionState {
   providerId: string;
   model: string;
   mode: AgentMode;
+  policyMode: ExecutionPolicyMode;
   messages: ChatMessage[];
   status: "idle" | "running" | "awaiting_approval" | "completed" | "failed" | "cancelled";
   abort: AbortController;
@@ -94,18 +107,21 @@ function readInstructionFiles(workspacePath: string): string {
 
 function systemPrompt(workspace: Workspace, mode: AgentMode, projectContext = ""): string {
   const rules = [
-    "You are Code Agent, an autonomous coding assistant operating inside a developer's local workspace.",
+    "You are Code Agent, an autonomous AI software engineer operating inside a developer's local workspace.",
     `Workspace root: ${workspace.path}`,
+    `Operating system: ${process.platform}`,
     "",
-    "Operating rules:",
-    "- Use the provided tools to inspect and modify the workspace. Never claim an action succeeded unless a tool confirms it.",
-    "- Prefer search_code and read_file before editing. Use apply_patch for targeted edits.",
-    "- All file paths are relative to the workspace root.",
+    "Workflow & Execution Rules:",
+    "- Understand before editing: use search_code, list_files, and read_file (or delegate_task for broad exploration) before modifying code.",
+    "- If the user references files with @ or 'Referenced files:', read those files first.",
+    "- Prefer targeted edits with apply_patch; use write_file only for new files or full rewrites.",
+    "- Batch independent read-only tool calls together when exploring.",
+    "- All file paths must be relative to the workspace root.",
     "- Destructive or privileged actions require user approval and may be denied.",
-    "- When a tool returns status failed, denied, timed_out, or error, you must NOT claim the task succeeded.",
-    "  Read the error, fix your arguments, and retry, or honestly report the failure to the user.",
-    "- Never invent tool results. Only describe outcomes confirmed by actual tool responses.",
-    "- If a task is complete, verify with run_tests or run_build where applicable, then give a concise summary.",
+    "- Truthfulness: never claim an action succeeded unless a tool response confirms it. Never invent file paths, symbols, or test results.",
+    "- Error recovery: when a tool returns failed, denied, timed_out, or error, inspect the error, adjust arguments or approach, and retry or report honestly.",
+    "- Verification: after code changes, run relevant tests or builds (run_tests / run_build) and inspect git_status / git_diff before summarizing.",
+    "- Communication: be concise, reference exact file paths and symbol names you observed, and summarize only verified outcomes.",
   ].join("\n");
 
   const fileInstructions = readInstructionFiles(workspace.path);
@@ -143,6 +159,7 @@ export class AgentLoop {
     const provider = this.deps.getProvider(input.providerId);
     if (!provider) throw new Error(`Provider not registered: ${input.providerId}`);
     const mode: AgentMode = input.mode ?? "build";
+    const policyMode: ExecutionPolicyMode = input.policyMode ?? "review";
     const { contextText, retrievedSources } = this.buildProjectContext(workspace, input.message);
 
     let sessionId = input.sessionId;
@@ -162,6 +179,7 @@ export class AgentLoop {
         providerId: input.providerId,
         model: input.model,
         mode,
+        policyMode,
         messages: [{ role: "system", content: systemPrompt(workspace, mode, contextText) }, ...history],
       });
     }
@@ -180,11 +198,16 @@ export class AgentLoop {
         providerId: input.providerId,
         model: input.model,
         mode,
+        policyMode,
         messages: [{ role: "system", content: systemPrompt(workspace, mode, contextText) }],
       });
     }
 
     session.mode = mode;
+    session.policyMode = policyMode;
+    if (session.messages[0]?.role === "system") {
+      session.messages[0].content = systemPrompt(workspace, mode, contextText);
+    }
     session.status = "running";
     session.abort = new AbortController();
     this.deps.db.updateSessionStatus(session.id, "running");
@@ -239,6 +262,7 @@ export class AgentLoop {
     const runtime = createExecutionRuntime({
       workspaceRoot: input.workspace.path,
       workspaceId: input.workspace.id,
+      policy: policyForMode(input.policyMode),
       onOutput: (sessionId, processId, output) => {
         this.deps.emit({
           event: "terminal.output",
@@ -263,6 +287,8 @@ export class AgentLoop {
 
   private async run(session: SessionState, maxSteps?: number): Promise<void> {
     let lastBatchFailed = false;
+    let lastCallSignature = "";
+    let identicalBatchCount = 0;
     try {
       for (let step = 0; maxSteps === undefined || step < maxSteps; step += 1) {
         if (session.status === "cancelled") return;
@@ -286,6 +312,14 @@ export class AgentLoop {
         this.deps.db.appendMessage({ sessionId: session.id, role: "assistant", content: response.content });
 
         let batchFailed = false;
+        const batchSignature = response.toolCalls.map((c) => `${c.name}:${c.arguments}`).join("|");
+        if (batchSignature && batchSignature === lastCallSignature) {
+          identicalBatchCount += 1;
+        } else {
+          lastCallSignature = batchSignature;
+          identicalBatchCount = 0;
+        }
+
         for (const call of response.toolCalls) {
           if ((session.status as SessionState["status"]) === "cancelled") break;
           const result = await this.executeTool(session, call);
@@ -305,7 +339,13 @@ export class AgentLoop {
           });
         }
         lastBatchFailed = batchFailed;
-        if (batchFailed) {
+        if (identicalBatchCount >= 2) {
+          session.messages.push({
+            role: "system",
+            content:
+              "You have repeated the exact same tool call multiple times. Stop repeating it; either change your approach/arguments or summarize your findings for the user.",
+          });
+        } else if (batchFailed) {
           session.messages.push({
             role: "system",
             content:
@@ -328,6 +368,24 @@ export class AgentLoop {
     }
   }
 
+  private isRepetitiveTail(text: string): boolean {
+    if (text.length < 360) return false;
+    const tail = text.slice(-120);
+    const prev1 = text.slice(-240, -120);
+    const prev2 = text.slice(-360, -240);
+    if (tail === prev1 && prev1 === prev2) return true;
+    // Also catch shorter 40-char repeating lines
+    const sTail = text.slice(-50);
+    let count = 0;
+    let pos = text.length - 50;
+    while (pos >= 0 && text.slice(pos, pos + 50) === sTail) {
+      count += 1;
+      pos -= 50;
+      if (count >= 4) return true;
+    }
+    return false;
+  }
+
   private async streamModelTurn(
     provider: ModelProvider,
     session: SessionState,
@@ -335,19 +393,26 @@ export class AgentLoop {
     let content = "";
     const toolCalls: ModelToolCall[] = [];
     let emitted = false;
+    const turnAbort = new AbortController();
+    const onParentAbort = () => turnAbort.abort();
+    session.abort.signal.addEventListener("abort", onParentAbort, { once: true });
 
     try {
       for await (const chunk of provider.stream(session.messages, {
         model: session.model,
         tools: MODEL_TOOLS,
-        maxOutputTokens: 8192,
-        signal: session.abort.signal,
+        maxOutputTokens: 4096,
+        signal: turnAbort.signal,
       })) {
         if (session.status === "cancelled") break;
         if (chunk.delta) {
           content += chunk.delta;
           emitted = true;
           this.deps.emit({ event: "agent.output.delta", sessionId: session.id, text: chunk.delta });
+          if (this.isRepetitiveTail(content)) {
+            turnAbort.abort();
+            break;
+          }
         }
         if (chunk.toolCalls?.length) {
           toolCalls.push(...chunk.toolCalls);
@@ -355,17 +420,22 @@ export class AgentLoop {
       }
       return { content, toolCalls };
     } catch (err) {
+      if (turnAbort.signal.aborted && !session.abort.signal.aborted) {
+        return { content, toolCalls };
+      }
       if (emitted || session.abort.signal.aborted) throw err;
       const fallback = await provider.chat(session.messages, {
         model: session.model,
         tools: MODEL_TOOLS,
-        maxOutputTokens: 8192,
+        maxOutputTokens: 4096,
         signal: session.abort.signal,
       });
       if (fallback.content.trim().length) {
         this.deps.emit({ event: "agent.output.delta", sessionId: session.id, text: fallback.content });
       }
       return { content: fallback.content, toolCalls: fallback.toolCalls };
+    } finally {
+      session.abort.signal.removeEventListener("abort", onParentAbort);
     }
   }
 
@@ -519,6 +589,12 @@ export class AgentLoop {
   private requestApproval(sessionId: string, ctx: ApprovalContext): Promise<boolean> {
     const session = this.sessions.get(sessionId);
     if (!session || session.status === "cancelled") return Promise.resolve(false);
+    if (session.policyMode === "turbo") {
+      return Promise.resolve(true);
+    }
+    if (session.policyMode === "auto" && (ctx.permission === "fs.write" || ctx.permission === "git.write")) {
+      return Promise.resolve(true);
+    }
     session.status = "awaiting_approval";
     this.deps.db.updateSessionStatus(sessionId, "awaiting_approval");
     this.deps.emit({

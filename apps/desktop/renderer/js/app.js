@@ -177,8 +177,9 @@
 
     // Session & Task Status
     $("sessionTitleLabel").textContent = session ? session.title || "Session" : "New Session";
-    $("sessionModeBadge").textContent = state.agentMode.toUpperCase();
+    $("sessionModeBadge").textContent = `${state.agentMode.toUpperCase()} · ${state.policyMode.toUpperCase()}`;
     $("composerModeSelect").value = state.agentMode;
+    $("composerPolicySelect").value = state.policyMode;
 
     const isRunning = state.taskStatus === "running" || state.taskStatus === "awaiting_approval";
     $("sessionStatusDot").className = `status-dot ${isRunning ? "running" : st === "connected" ? "connected" : ""}`;
@@ -1167,6 +1168,10 @@
     }
   }
 
+  // ── Composer Prompt History (ArrowUp / ArrowDown) ─────────────────────────
+  let promptHistoryIdx = -1;
+  let promptDraft = "";
+
   // ── Composer @ File Mention Autocomplete ──────────────────────────────────
   let mentionState = { open: false, query: "", startIdx: -1, selectedIdx: 0, matches: [] };
 
@@ -1837,6 +1842,13 @@
         : "";
     const message = `${contextPrefix}${rawText}`;
 
+    const history = storage.get("promptHistory", []);
+    if (history[0] !== rawText) {
+      storage.set("promptHistory", [rawText, ...history].slice(0, 50));
+    }
+    promptHistoryIdx = -1;
+    promptDraft = "";
+
     input.value = "";
     input.style.height = "auto";
     state.attachedFiles = [];
@@ -1858,6 +1870,7 @@
         model: state.activeModelId,
         message,
         mode: state.agentMode,
+        policyMode: state.policyMode,
       });
       state.activeSessionId = res.sessionId;
       state.taskStatus = "running";
@@ -1926,6 +1939,7 @@
     $("cfgWorkspacePath").value = CA.getActiveWorkspace()?.path || "";
     $("cfgThemeSelect").value = state.theme;
     $("cfgDefaultModeSelect").value = state.agentMode;
+    $("cfgPolicyModeSelect").value = state.policyMode;
     const meta = state.projectKnowledge?.meta;
     $("cfgIndexStatusText").textContent = state.activeProject
       ? meta
@@ -2876,6 +2890,11 @@
       storage.set("agentMode", state.agentMode);
       renderChrome();
     });
+    $("cfgPolicyModeSelect").addEventListener("change", (e) => {
+      state.policyMode = e.target.value;
+      storage.set("policyMode", state.policyMode);
+      renderChrome();
+    });
     $("cfgToggleSidebarBtn").addEventListener("click", toggleSidebar);
     $("cfgToggleRightBtn").addEventListener("click", toggleRightPanel);
     $("cfgToggleTermBtn").addEventListener("click", toggleTerminal);
@@ -3001,6 +3020,39 @@
           return;
         }
       }
+      if (e.key === "ArrowUp" && !e.shiftKey) {
+        const input = $("composerInput");
+        const cursor = input.selectionStart ?? 0;
+        const onFirstLine = !input.value.slice(0, cursor).includes("\n");
+        if (onFirstLine) {
+          const hist = storage.get("promptHistory", []);
+          if (hist.length > 0 && promptHistoryIdx < hist.length - 1) {
+            e.preventDefault();
+            if (promptHistoryIdx === -1) promptDraft = input.value;
+            promptHistoryIdx += 1;
+            input.value = hist[promptHistoryIdx];
+            input.style.height = "auto";
+            input.style.height = `${Math.min(180, input.scrollHeight)}px`;
+            input.setSelectionRange(input.value.length, input.value.length);
+            return;
+          }
+        }
+      }
+      if (e.key === "ArrowDown" && !e.shiftKey && promptHistoryIdx >= 0) {
+        const input = $("composerInput");
+        const cursor = input.selectionStart ?? input.value.length;
+        const onLastLine = !input.value.slice(cursor).includes("\n");
+        if (onLastLine) {
+          e.preventDefault();
+          const hist = storage.get("promptHistory", []);
+          promptHistoryIdx -= 1;
+          input.value = promptHistoryIdx >= 0 ? hist[promptHistoryIdx] : promptDraft;
+          input.style.height = "auto";
+          input.style.height = `${Math.min(180, input.scrollHeight)}px`;
+          input.setSelectionRange(input.value.length, input.value.length);
+          return;
+        }
+      }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         sendTask();
@@ -3021,6 +3073,12 @@
     $("composerModeSelect").addEventListener("change", (e) => {
       state.agentMode = e.target.value;
       storage.set("agentMode", state.agentMode);
+      renderChrome();
+    });
+
+    $("composerPolicySelect").addEventListener("change", (e) => {
+      state.policyMode = e.target.value;
+      storage.set("policyMode", state.policyMode);
       renderChrome();
     });
 

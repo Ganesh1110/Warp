@@ -22,11 +22,22 @@ function toOpenAIMessages(messages: ChatMessage[]): OpenAIMessage[] {
     const base: OpenAIMessage = { role: m.role, content: m.content };
     if (m.role === "tool" && m.toolCallId) base.tool_call_id = m.toolCallId;
     if (m.toolCalls?.length) {
-      base.tool_calls = m.toolCalls.map((c) => ({
-        id: c.id,
-        type: "function",
-        function: { name: c.name, arguments: c.arguments },
-      }));
+      base.tool_calls = m.toolCalls.map((c) => {
+        let safeArgs = "{}";
+        try {
+          if (c.arguments && c.arguments.trim()) {
+            JSON.parse(c.arguments);
+            safeArgs = c.arguments;
+          }
+        } catch {
+          safeArgs = "{}";
+        }
+        return {
+          id: c.id,
+          type: "function",
+          function: { name: c.name, arguments: safeArgs },
+        };
+      });
       base.content = m.content ?? null;
     }
     return base;
@@ -120,10 +131,14 @@ export class OpenAICompatibleProvider extends BaseProvider {
       throw new Error(`Stream failed: HTTP ${res.status} ${text.slice(0, 500)}`);
     }
 
-    const toolCalls: ModelToolCall[] = [];
+    const toolCallsByIndex = new Map<number, ModelToolCall>();
+    let toolCallsYielded = false;
     for await (const payload of parseSse(res)) {
       if (payload === "[DONE]") {
-        if (toolCalls.length) yield { delta: "", toolCalls, finishReason: "tool_calls" };
+        const collected = [...toolCallsByIndex.values()].filter((c) => c.name);
+        if (!toolCallsYielded && collected.length) {
+          yield { delta: "", toolCalls: collected, finishReason: "tool_calls" };
+        }
         return;
       }
       let parsed: {
@@ -140,20 +155,31 @@ export class OpenAICompatibleProvider extends BaseProvider {
       if (delta?.content) {
         yield { delta: delta.content };
       }
-      if (delta?.tool_calls) {
-        for (const call of normalizeToolCalls(delta.tool_calls)) {
-          const existing = toolCalls.find((c) => c.id === call.id);
-          if (existing) {
-            existing.arguments += call.arguments;
-          } else {
-            toolCalls.push(call);
+      if (Array.isArray(delta?.tool_calls)) {
+        for (const rawTc of delta.tool_calls as Record<string, unknown>[]) {
+          if (!rawTc || typeof rawTc !== "object") continue;
+          const idx = typeof rawTc.index === "number" ? rawTc.index : 0;
+          let entry = toolCallsByIndex.get(idx);
+          if (!entry) {
+            entry = { id: `call_${idx}`, name: "", arguments: "" };
+            toolCallsByIndex.set(idx, entry);
+          }
+          if (typeof rawTc.id === "string" && rawTc.id) entry.id = rawTc.id;
+          const fn = (rawTc.function ?? rawTc) as Record<string, unknown>;
+          if (typeof fn.name === "string" && fn.name) entry.name = fn.name;
+          if (typeof fn.arguments === "string") {
+            entry.arguments += fn.arguments;
+          } else if (fn.arguments && typeof fn.arguments === "object") {
+            entry.arguments = JSON.stringify(fn.arguments);
           }
         }
       }
       if (finish) {
+        const collected = [...toolCallsByIndex.values()].filter((c) => c.name);
+        if (collected.length) toolCallsYielded = true;
         yield {
           delta: "",
-          toolCalls: toolCalls.length ? toolCalls : undefined,
+          toolCalls: collected.length ? collected : undefined,
           finishReason: mapFinish(finish),
           usage: toUsage(parsed.usage),
         };

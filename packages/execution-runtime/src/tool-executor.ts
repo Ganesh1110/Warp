@@ -194,10 +194,17 @@ export class ToolExecutor {
       }
       case "terminal_start": {
         const cwd = this.resolveCwd(args.workingDirectory);
+        let cmd = String(args.command ?? "").trim();
+        let cmdArgs = Array.isArray(args.args) ? (args.args as string[]) : [];
+        if (cmdArgs.length === 0 && /\s/.test(cmd)) {
+          const isWin = process.platform === "win32";
+          cmdArgs = isWin ? ["/c", cmd] : ["-c", cmd];
+          cmd = isWin ? "cmd.exe" : "/bin/sh";
+        }
         const record = processManager.start(
           {
-            command: args.command as string,
-            args: (args.args as string[]) ?? [],
+            command: cmd,
+            args: cmdArgs,
             cwd,
             env: (args.env as Record<string, string>) ?? undefined,
           },
@@ -268,10 +275,13 @@ export class ToolExecutor {
     defaults: { command: string; args: string[] },
   ): Promise<Omit<ToolResult, "callId" | "tool" | "durationMs">> {
     const timeoutMs = (args.timeoutMs as number) ?? 300000;
-    const command = typeof args.command === "string" && args.command.length ? args.command : defaults.command;
+    const hasCustomCommand = typeof args.command === "string" && args.command.length > 0;
+    const command = hasCustomCommand ? (args.command as string) : defaults.command;
     const argsList = Array.isArray(args.args) && (args.args as string[]).length
       ? (args.args as string[])
-      : defaults.args;
+      : hasCustomCommand
+        ? []
+        : defaults.args;
     const cwd = this.resolveCwd(args.workingDirectory);
 
     const record = processManager.start(

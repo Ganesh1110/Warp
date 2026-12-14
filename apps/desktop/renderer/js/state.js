@@ -37,6 +37,7 @@
     activeProviderId: CA.storage.get("activeProviderId", ""),
     activeModelId: CA.storage.get("activeModelId", ""),
     agentMode: CA.storage.get("agentMode", "build"), // build | plan
+    policyMode: CA.storage.get("policyMode", "review"), // review | auto | turbo
 
     // Sessions & Chat
     sessions: [],

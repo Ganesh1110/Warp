@@ -471,6 +471,10 @@ export class DaemonServer {
             model: String(params.model),
             message: String(params.message),
             mode: params.mode === "plan" ? "plan" : "build",
+            policyMode:
+              params.policyMode === "turbo" || params.policyMode === "auto" || params.policyMode === "review"
+                ? params.policyMode
+                : "review",
             maxSteps: typeof params.maxSteps === "number" ? params.maxSteps : undefined,
           },
           workspace,
