@@ -281,7 +281,7 @@ a {
   padding: 0 var(--sp-2);
   border-radius: var(--radius-sm);
   background: var(--status-warn-muted);
-  border: 1px solid rgba(234, 179, 8, 0.35);
+  border: 1px solid color-mix(in srgb, var(--status-warn) 40%, transparent);
   color: var(--status-warn);
   font-size: var(--fs-11);
   font-weight: var(--fw-medium);
@@ -453,7 +453,7 @@ a {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background var(--ease-fast), border-color var(--ease-fast);
+  transition: background var(--ease-fast), border-color var(--ease-fast), color var(--ease-fast);
 }
 
 .btn-secondary-sm:hover {
@@ -472,7 +472,7 @@ a {
   color: var(--text-primary);
   font-size: var(--fs-12);
   outline: none;
-  transition: border-color var(--ease-fast);
+  transition: border-color var(--ease-fast), box-shadow var(--ease-fast);
 }
 
 .input-sm:focus {
@@ -1864,17 +1864,16 @@ a {
 
 /* ── Antigravity-style Inline Approval / Question Card ── */
 .inline-approval-card {
-  border: 1px solid rgba(234, 179, 8, 0.42);
+  border: 1px solid color-mix(in srgb, var(--status-warn) 45%, transparent);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
   overflow: hidden;
-  box-shadow: var(--shadow-sm);
 }
 
 .inline-approval-header {
   padding: 8px var(--sp-3);
   background: var(--status-warn-muted);
-  border-bottom: 1px solid rgba(234, 179, 8, 0.22);
+  border-bottom: 1px solid color-mix(in srgb, var(--status-warn) 25%, transparent);
   display: flex;
   align-items: center;
   justify-content: space-between;
