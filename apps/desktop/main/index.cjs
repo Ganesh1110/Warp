@@ -102,6 +102,22 @@ function stopBundledDaemon() {
   daemonProcess = null;
 }
 
+async function performUninstall(keepData) {
+  const dbPath = path.join(app.getPath("userData"), "code-agent.db");
+  if (!keepData && fs.existsSync(dbPath)) {
+    fs.unlinkSync(dbPath);
+    console.log("[uninstall] deleted database at", dbPath);
+  }
+  // Also clear other user data caches if needed
+  const cacheDir = path.join(app.getPath("cache"), "code-agent");
+  if (fs.existsSync(cacheDir)) {
+    fs.rmSync(cacheDir, { recursive: true });
+    console.log("[uninstall] deleted cache at", cacheDir);
+  }
+  // Quit the app
+  app.quit();
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1440,
@@ -122,6 +138,25 @@ function createWindow() {
 }
 
 ipcMain.handle("daemon:config", () => daemonConfig);
+
+ipcMain.handle("uninstall:confirm", async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showMessageBox(win || undefined, {
+    type: "question",
+    buttons: ["Keep Data", "Delete Data"],
+    defaultId: 0,
+    cancelId: 1,
+    title: "Uninstall Code Agent",
+    message: "Do you want to remove your application data (databases, settings, cache)?",
+    detail: "Your projects and chat history will be preserved if you choose to keep data, but all application state will be reset.",
+  });
+  return result.response; // true = Delete Data, false = Keep Data
+});
+
+ipcMain.handle("uninstall:perform", async (event, keepData) => {
+  await performUninstall(keepData);
+  return { success: true };
+});
 
 ipcMain.handle("dialog:openDirectory", async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);

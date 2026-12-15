@@ -203,7 +203,28 @@
     });
   }
 
-  // ── Topbar & Status Bar Sync ──────────────────────────────────────────────
+  // ── Uninstall ───────────────────────────────────────────────────────────────
+  async function handleUninstall() {
+    const result = await window.electron.ipcRenderer.sendSync(
+      "uninstall:confirm",
+      {}
+    );
+    if (result) {
+      // User chose "Delete Data" - proceed with uninstall
+      const confirmUninstall = await window.electron.ipcRenderer.sendSync(
+        "uninstall:perform",
+        false
+      );
+      if (confirmUninstall.success) {
+        window.electron.app.quit();
+      }
+    } else {
+      // User chose "Keep Data" - just quit without deleting
+      window.electron.app.quit();
+    }
+  }
+
+// ── Topbar & Status Bar Sync ──────────────────────────────────────────────
   function renderChrome() {
     const ws = CA.getActiveWorkspace();
     const prov = CA.getActiveProvider();
@@ -3030,6 +3051,8 @@
       rpc.disconnect(true);
       toast("Disconnected from daemon", "warn");
     });
+
+    $("cfgUninstallBtn").addEventListener("click", handleUninstall);
 
     $("cfgBrowseWorkspaceBtn").addEventListener("click", async () => {
       if (global.codeAgent?.selectDirectory) {
