@@ -1,6 +1,6 @@
 {
   "name": "@code-agent/desktop",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Electron desktop interface for Code Agent",
   "author": "Ganesh Jayaprakash <ganesh@codeagent.dev>",
@@ -23,7 +23,7 @@
     "electron-updater": "^6.3.9"
   },
   "devDependencies": {
-    "electron": "^35.2.0",
+    "electron": "^37.2.0",
     "electron-builder": "^25.1.8",
     "esbuild": "^0.25.0"
   },
@@ -52,14 +52,36 @@
     "mac": {
       "category": "public.app-category.developer-tools",
       "target": [
-        { "target": "dmg", "arch": ["arm64", "x64"] },
-        { "target": "zip", "arch": ["arm64", "x64"] }
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
       ]
     },
     "win": {
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
     },
     "linux": {
