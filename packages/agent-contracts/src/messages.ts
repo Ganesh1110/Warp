@@ -9,6 +9,12 @@ export interface ImageAttachment {
   dataUrl: string;
 }
 
+export interface DocumentAttachment {
+  name: string;
+  mimeType?: string;
+  dataBase64: string;
+}
+
 export interface ChatMessage {
   role: Role;
   content: string;

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentStep, type ChatMessage, type DaemonEvent, type ImageAttachment, type ModelProvider, type ModelToolCall, type ToolCall, type ToolName } from "@code-agent/agent-contracts";
+import { AgentStep, type ChatMessage, type DaemonEvent, type DocumentAttachment, type ImageAttachment, type ModelProvider, type ModelToolCall, type ToolCall, type ToolName } from "@code-agent/agent-contracts";
 import { createExecutionRuntime, TOOL_DEFINITIONS, type ExecutionRuntime } from "@code-agent/execution-runtime";
 import type { ApprovalContext } from "@code-agent/execution-runtime";
 import { extractApprovalPrefix, type PermissionPolicy } from "@code-agent/permission-engine";
@@ -8,6 +8,7 @@ import { compactMessages } from "./compaction.ts";
 import { discoverCustomizations, formatCustomizationsPrompt, type CustomizationBundle } from "./customizations.ts";
 import type { Database } from "./db.ts";
 import { getWorkspaceDiagnostics, isDiagnosticSupportedFile } from "./diagnostics.ts";
+import { extractDocumentText } from "./document-parser.ts";
 import { McpHost } from "./mcp-host.ts";
 import { HybridRetriever } from "./project-intelligence.ts";
 import { generateRepoMap } from "./repo-map.ts";
@@ -44,6 +45,7 @@ export interface StartAgentInput {
   model: string;
   message: string;
   images?: ImageAttachment[];
+  documents?: DocumentAttachment[];
   mode?: AgentMode;
   policyMode?: ExecutionPolicyMode;
   maxSteps?: number;
@@ -419,13 +421,15 @@ export class AgentLoop {
     session.status = "running";
     session.abort = new AbortController();
     this.deps.db.updateSessionStatus(session.id, "running");
+    const docSections = (input.documents ?? []).map((doc) => extractDocumentText(doc));
+    const finalPrompt = docSections.length > 0 ? `${docSections.join("\n\n")}\n\n${input.message}` : input.message;
     const userMessage: ChatMessage = {
       role: "user",
-      content: input.message,
+      content: finalPrompt,
       ...(input.images?.length ? { images: input.images } : {}),
     };
     session.messages.push(userMessage);
-    this.deps.db.appendMessage({ sessionId: session.id, role: "user", content: input.message });
+    this.deps.db.appendMessage({ sessionId: session.id, role: "user", content: finalPrompt });
 
     this.deps.emit({ event: "agent.started", sessionId: session.id });
     if (retrievedSources.length > 0) {

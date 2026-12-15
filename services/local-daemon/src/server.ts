@@ -539,6 +539,18 @@ export class DaemonServer {
               Boolean(img && typeof img === "object" && typeof (img as { dataUrl?: unknown }).dataUrl === "string"),
           )
           .slice(0, 5);
+        const rawDocs = Array.isArray(params.documents) ? params.documents : [];
+        const documents = rawDocs
+          .filter(
+            (doc): doc is { name: string; mimeType?: string; dataBase64: string } =>
+              Boolean(
+                doc &&
+                  typeof doc === "object" &&
+                  typeof (doc as { name?: unknown }).name === "string" &&
+                  typeof (doc as { dataBase64?: unknown }).dataBase64 === "string",
+              ),
+          )
+          .slice(0, 5);
         const sessionId = this.agents.start(
           {
             sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
@@ -547,6 +559,7 @@ export class DaemonServer {
             model: String(params.model),
             message: String(params.message),
             images: images.length ? images : undefined,
+            documents: documents.length ? documents : undefined,
             mode: params.mode === "plan" ? "plan" : "build",
             policyMode:
               params.policyMode === "turbo" || params.policyMode === "auto" || params.policyMode === "review"

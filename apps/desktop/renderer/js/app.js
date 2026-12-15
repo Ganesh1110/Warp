@@ -865,6 +865,12 @@
                 )
                 .join("")}</div>`
             : "";
+        const docsHtml =
+          Array.isArray(item.documents) && item.documents.length > 0
+            ? `<div class="msg-images">${item.documents
+                .map((doc) => `<span class="context-chip mono">${Icons.file(12)} ${escapeHtml(doc.name)}</span>`)
+                .join("")}</div>`
+            : "";
         return `
           <article class="msg ${escapeHtml(item.kind)}" data-timeline-id="${escapeHtml(item.id)}">
             <div class="msg-header">
@@ -879,6 +885,7 @@
               </div>
             </div>
             ${imagesHtml}
+            ${docsHtml}
             <div class="msg-body">${rendered.html}</div>
           </article>
         `;
@@ -1438,6 +1445,40 @@
     reader.readAsDataURL(file);
   }
 
+  function isDocumentFile(file) {
+    const name = (file?.name || "").toLowerCase();
+    return /\.(pdf|docx|xlsx|xlsm|xls|csv)$/.test(name);
+  }
+
+  function attachDocumentFile(file) {
+    if (!file || !isDocumentFile(file)) {
+      toast("Unsupported document format.", "warn");
+      return;
+    }
+    if (state.attachedDocuments.length >= 5) {
+      toast("Maximum 5 documents can be attached per message.", "warn");
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      toast("Document is too large (max 15 MB).", "warn");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUrl) return;
+      state.attachedDocuments.push({
+        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: file.name,
+        mimeType: file.type || "application/octet-stream",
+        dataBase64: dataUrl,
+      });
+      renderComposerContext();
+      $("composerInput").focus();
+    };
+    reader.readAsDataURL(file);
+  }
+
   function renderComposerContext() {
     const row = $("composerContextRow");
     const ws = CA.getActiveWorkspace();
@@ -1462,6 +1503,15 @@
         </div>
       `);
     }
+    for (const doc of state.attachedDocuments) {
+      chips.push(`
+        <span class="context-chip">
+          ${Icons.file(12)}
+          <span class="mono">${escapeHtml(doc.name)}</span>
+          <button type="button" data-remove-doc="${escapeHtml(doc.id)}" aria-label="Remove document">×</button>
+        </span>
+      `);
+    }
     row.innerHTML = chips.join("");
     row.querySelectorAll("[data-remove-attach]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1472,6 +1522,12 @@
     row.querySelectorAll("[data-remove-image]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.attachedImages = state.attachedImages.filter((i) => i.id !== btn.dataset.removeImage);
+        renderComposerContext();
+      });
+    });
+    row.querySelectorAll("[data-remove-doc]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.attachedDocuments = state.attachedDocuments.filter((d) => d.id !== btn.dataset.removeDoc);
         renderComposerContext();
       });
     });
@@ -2056,7 +2112,13 @@
   async function sendTask(e) {
     if (e) e.preventDefault();
     const input = $("composerInput");
-    const rawText = input.value.trim() || (state.attachedImages.length > 0 ? "Inspect the attached screenshot(s)." : "");
+    const rawText =
+      input.value.trim() ||
+      (state.attachedImages.length > 0
+        ? "Inspect the attached screenshot(s)."
+        : state.attachedDocuments.length > 0
+          ? "Analyze the attached document(s)."
+          : "");
     if (!rawText) return;
 
     if (state.connectionStatus !== "connected") {
@@ -2091,10 +2153,12 @@
     promptDraft = "";
 
     const imagesPayload = state.attachedImages.map(({ name, mimeType, dataUrl }) => ({ name, mimeType, dataUrl }));
+    const docsPayload = state.attachedDocuments.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 }));
     input.value = "";
     input.style.height = "auto";
     state.attachedFiles = [];
     state.attachedImages = [];
+    state.attachedDocuments = [];
     renderComposerContext();
 
     state.timeline.push({
@@ -2102,6 +2166,7 @@
       kind: "user",
       text: rawText,
       images: imagesPayload,
+      documents: docsPayload.map(({ name }) => ({ name })),
       ts: Date.now(),
     });
     renderChatStream();
@@ -2114,6 +2179,7 @@
         model: state.activeModelId,
         message,
         images: imagesPayload.length > 0 ? imagesPayload : undefined,
+        documents: docsPayload.length > 0 ? docsPayload : undefined,
         mode: state.agentMode,
         policyMode: state.policyMode,
       });
@@ -3349,6 +3415,8 @@
       for (const file of files) {
         if (file.type && file.type.startsWith("image/")) {
           attachImageFile(file);
+        } else if (isDocumentFile(file)) {
+          attachDocumentFile(file);
         } else {
           attachFileToComposer(file.name);
         }
@@ -3383,6 +3451,8 @@
       for (const file of files) {
         if (file.type.startsWith("image/")) {
           attachImageFile(file);
+        } else if (isDocumentFile(file)) {
+          attachDocumentFile(file);
         }
       }
     });

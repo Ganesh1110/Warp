@@ -51,6 +51,7 @@
     codeBlocks: new Map(), // blockId -> { id, lang, code }
     attachedFiles: [], // paths attached in composer
     attachedImages: [], // [{ id, name, mimeType, dataUrl }]
+    attachedDocuments: [], // [{ id, name, mimeType, dataBase64 }]
 
     // Context & Files
     referencedFiles: new Set(),
