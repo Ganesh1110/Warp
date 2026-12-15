@@ -45,6 +45,10 @@
         </div>
 
         <div class="topbar-right">
+          <button type="button" class="pill-btn hidden" id="topbarUpdateBtn" title="Restart to install update">
+            <span class="pill-primary" id="topbarUpdateLabel">Restart &amp; Update</span>
+          </button>
+
           <button class="approval-pill hidden" id="topbarApprovalBtn" title="Review Pending Approval">
             <span id="topbarApprovalCount">1</span>
             <span>Approval Required</span>
@@ -402,6 +406,14 @@
               <div style="display:flex; gap:8px;">
                 <button type="button" class="btn-primary-sm" id="cfgConnectBtn">Connect</button>
                 <button type="button" class="btn-secondary-sm" id="cfgDisconnectBtn">Disconnect</button>
+              </div>
+              <div class="field-group" style="margin-top:16px; padding-top:12px; border-top:1px solid var(--border-subtle);">
+                <label class="field-label">Application Updates (<span id="cfgAppVersion">v0.3.2</span>)</label>
+                <div class="list-item-sub" id="cfgUpdateStatus" style="margin-bottom:8px;">Idle</div>
+                <div style="display:flex; gap:8px;">
+                  <button type="button" class="btn-secondary-sm" id="cfgCheckUpdateBtn">Check for Updates</button>
+                  <button type="button" class="btn-primary-sm hidden" id="cfgRestartUpdateBtn">Restart &amp; Update</button>
+                </div>
               </div>
             </div>
 

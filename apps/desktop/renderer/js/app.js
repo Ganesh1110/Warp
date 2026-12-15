@@ -3641,7 +3641,47 @@
     renderRightPanel();
     renderComposerContext();
 
-    // Load Electron preload config if available
+    // Load Electron preload config & updater state if available
+    function applyUpdateUi(u) {
+      if (!u) return;
+      if ($("cfgAppVersion") && u.currentVersion) {
+        $("cfgAppVersion").textContent = `v${u.currentVersion}`;
+      }
+      if ($("cfgUpdateStatus")) {
+        $("cfgUpdateStatus").textContent = u.message || u.status || "Idle";
+      }
+      const ready = u.status === "downloaded";
+      if ($("cfgRestartUpdateBtn")) $("cfgRestartUpdateBtn").classList.toggle("hidden", !ready);
+      if ($("topbarUpdateBtn")) {
+        $("topbarUpdateBtn").classList.toggle("hidden", !ready);
+        if (ready && $("topbarUpdateLabel")) {
+          $("topbarUpdateLabel").textContent = u.version ? `Restart & Update (v${u.version})` : "Restart & Update";
+        }
+      }
+    }
+
+    if (global.codeAgent) {
+      if (typeof global.codeAgent.getUpdateState === "function") {
+        global.codeAgent.getUpdateState().then(applyUpdateUi).catch(() => {});
+      }
+      if (typeof global.codeAgent.onUpdateState === "function") {
+        global.codeAgent.onUpdateState(applyUpdateUi);
+      }
+      if ($("cfgCheckUpdateBtn") && typeof global.codeAgent.checkForUpdates === "function") {
+        $("cfgCheckUpdateBtn").addEventListener("click", async () => {
+          const u = await global.codeAgent.checkForUpdates();
+          applyUpdateUi(u);
+        });
+      }
+      const triggerRestartUpdate = () => {
+        if (typeof global.codeAgent.restartAndUpdate === "function") {
+          void global.codeAgent.restartAndUpdate();
+        }
+      };
+      if ($("cfgRestartUpdateBtn")) $("cfgRestartUpdateBtn").addEventListener("click", triggerRestartUpdate);
+      if ($("topbarUpdateBtn")) $("topbarUpdateBtn").addEventListener("click", triggerRestartUpdate);
+    }
+
     if (global.codeAgent && typeof global.codeAgent.getConfig === "function") {
       try {
         const cfg = await global.codeAgent.getConfig();

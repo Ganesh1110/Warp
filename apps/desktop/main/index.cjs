@@ -25,6 +25,13 @@ function findAvailablePort(preferredPort) {
   });
 }
 let daemonProcess = null;
+let mainWindow = null;
+let updateState = {
+  status: "idle",
+  version: "",
+  currentVersion: app.getVersion(),
+  message: "",
+};
 let daemonConfig = {
   url: process.env.CODE_AGENT_DAEMON_URL || `ws://127.0.0.1:${DEFAULT_PORT}`,
   token: process.env.CODE_AGENT_TOKEN || "",
@@ -143,7 +150,7 @@ async function performUninstall(keepData) {
 }
 
 function createWindow() {
-  const win = new BrowserWindow({
+  mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 960,
@@ -158,8 +165,88 @@ function createWindow() {
     },
   });
 
-  win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+  mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 }
+
+function setUpdateState(patch) {
+  updateState = { ...updateState, currentVersion: app.getVersion(), ...patch };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("app:update-state", updateState);
+  }
+}
+
+function getAutoUpdater() {
+  if (!app.isPackaged) return null;
+  try {
+    return require("electron-updater").autoUpdater;
+  } catch {
+    return null;
+  }
+}
+
+function setupAutoUpdater() {
+  const autoUpdater = getAutoUpdater();
+  if (!autoUpdater) return;
+
+  autoUpdater.on("checking-for-update", () => {
+    setUpdateState({ status: "checking", message: "Checking for updates..." });
+  });
+  autoUpdater.on("update-available", (info) => {
+    setUpdateState({ status: "available", version: info?.version || "", message: `Downloading v${info?.version || "latest"}...` });
+  });
+  autoUpdater.on("update-not-available", () => {
+    setUpdateState({ status: "not-available", message: "You are on the latest version." });
+  });
+  autoUpdater.on("error", (err) => {
+    setUpdateState({ status: "error", message: err?.message || "Update check failed." });
+  });
+  autoUpdater.on("update-downloaded", async (info) => {
+    const version = info?.version || "latest";
+    setUpdateState({ status: "downloaded", version, message: `v${version} downloaded and ready to install.` });
+    const res = await dialog.showMessageBox(mainWindow || undefined, {
+      type: "info",
+      buttons: ["Restart & Update", "Later"],
+      defaultId: 0,
+      cancelId: 1,
+      title: "Update Ready",
+      message: `Code Agent v${version} is ready to install.`,
+      detail: "Restart the application now to apply the update.",
+    });
+    if (res.response === 0) {
+      autoUpdater.quitAndInstall();
+    }
+  });
+
+  autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+}
+
+ipcMain.handle("app:updateStatus", () => updateState);
+
+ipcMain.handle("app:checkForUpdates", async () => {
+  const autoUpdater = getAutoUpdater();
+  if (!autoUpdater) {
+    setUpdateState({ status: "not-available", message: "Auto-update is only active in packaged builds." });
+    return updateState;
+  }
+  try {
+    await autoUpdater.checkForUpdates();
+  } catch (err) {
+    setUpdateState({ status: "error", message: err?.message || "Update check failed." });
+  }
+  return updateState;
+});
+
+ipcMain.handle("app:restartAndUpdate", () => {
+  const autoUpdater = getAutoUpdater();
+  if (autoUpdater && updateState.status === "downloaded") {
+    autoUpdater.quitAndInstall();
+    return { ok: true };
+  }
+  return { ok: false };
+});
 
 ipcMain.handle("daemon:config", () => daemonConfig);
 
@@ -195,14 +282,7 @@ ipcMain.handle("dialog:openDirectory", async (event) => {
 app.whenReady().then(async () => {
   await startBundledDaemon();
   createWindow();
-  if (app.isPackaged) {
-    try {
-      const { autoUpdater } = require("electron-updater");
-      autoUpdater.checkForUpdatesAndNotify().catch(() => {});
-    } catch {
-      // Auto-updater optional
-    }
-  }
+  setupAutoUpdater();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
