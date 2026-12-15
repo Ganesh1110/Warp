@@ -5,15 +5,19 @@
   "description": "Electron desktop interface for Code Agent",
   "author": "Ganesh Jayaprakash <ganesh@codeagent.dev>",
   "homepage": "https://github.com/Ganesh1110/code-agent",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ganesh1110/code-agent.git"
+  },
   "main": "main/index.cjs",
   "scripts": {
     "start": "electron .",
     "start:inspect": "electron . --inspect=9229",
     "bundle:daemon": "node scripts/bundle-daemon.mjs",
-    "dist": "npm run bundle:daemon && electron-builder",
-    "dist:mac": "npm run bundle:daemon && electron-builder --mac",
-    "dist:win": "npm run bundle:daemon && electron-builder --win",
-    "dist:linux": "npm run bundle:daemon && electron-builder --linux"
+    "dist": "npm run bundle:daemon && electron-builder --publish never",
+    "dist:mac": "npm run bundle:daemon && electron-builder --mac --publish never",
+    "dist:win": "npm run bundle:daemon && electron-builder --win --publish never",
+    "dist:linux": "npm run bundle:daemon && electron-builder --linux --publish never"
   },
   "dependencies": {
     "electron-updater": "^6.3.9"
