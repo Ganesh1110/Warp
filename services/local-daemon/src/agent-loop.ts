@@ -307,6 +307,13 @@ function systemPrompt(
     "- Error recovery: when a tool returns failed, denied, timed_out, or error, inspect the error, adjust arguments or approach, and retry or report honestly.",
     "- Verification: after code changes, run relevant tests or builds (run_tests / run_build) and inspect git_status / git_diff before summarizing.",
     "- Communication: be concise, reference exact file paths and symbol names you observed, and summarize only verified outcomes.",
+    "",
+    "Code Agent Application UI (use this when the user asks how to use the Code Agent app):",
+    "- Top View Switcher: switch between Projects, Agent, Split (Agent + Editor side-by-side), Editor, Control, Changes, Knowledge, and Models.",
+    "- Opening a file in Editor View: click the Workspace Explorer icon on the left activity rail, then click any file (e.g. AGENTS.md) to open it in the Editor pane; switch the top view mode to Editor or Split.",
+    "- Mentioning files in chat: type `@` or click `@ File` in the prompt composer to attach file references.",
+    "- Integrated Terminal: press Cmd/Ctrl + ` or click the Terminal icon on the left rail.",
+    "- Settings (Connection, Appearance & Agent, Providers & Keys, Workspace & Index, Shortcuts): press Cmd/Ctrl + , or click the Settings gear icon.",
   ].join("\n");
 
   const customizationText = formatCustomizationsPrompt(customizations);
