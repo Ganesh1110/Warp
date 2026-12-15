@@ -1243,7 +1243,7 @@ a {
   min-height: 32px;
   padding: 0 var(--sp-3);
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
+  background: var(--bg-shell);
   display: flex;
   align-items: center;
   justify-content: space-between;
