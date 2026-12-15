@@ -179,7 +179,6 @@ function setUpdateState(patch) {
 }
 
 function getAutoUpdater() {
-  if (!app.isPackaged) return null;
   try {
     return require("electron-updater").autoUpdater;
   } catch {
@@ -228,7 +227,7 @@ ipcMain.handle("app:updateStatus", () => updateState);
 ipcMain.handle("app:checkForUpdates", async () => {
   const autoUpdater = getAutoUpdater();
   if (!autoUpdater) {
-    setUpdateState({ status: "not-available", message: "Auto-update is only active in packaged builds." });
+    setUpdateState({ status: "error", message: "Updater not available." });
     return updateState;
   }
   try {
