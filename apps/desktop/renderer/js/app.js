@@ -1456,11 +1456,10 @@
     }
     for (const img of state.attachedImages) {
       chips.push(`
-        <span class="context-chip image-chip">
-          <img class="image-chip-thumb" src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}" />
-          <span class="mono">${escapeHtml(img.name)}</span>
-          <button type="button" data-remove-image="${escapeHtml(img.id)}" aria-label="Remove screenshot">×</button>
-        </span>
+        <div class="composer-image-card" title="${escapeHtml(img.name)}">
+          <img class="composer-image-thumb" src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}" />
+          <button type="button" class="composer-image-remove" data-remove-image="${escapeHtml(img.id)}" aria-label="Remove screenshot">×</button>
+        </div>
       `);
     }
     row.innerHTML = chips.join("");
