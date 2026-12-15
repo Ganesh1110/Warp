@@ -1,61 +1,61 @@
 /**
- * Code Agent — Design Token System
- * Kiro-inspired AI-native developer environment
- *
- * Dark theme is default; [data-theme="light"] / .light-mode switches to light.
+ * Code Agent — Onyx (Google Antigravity) design tokens.
+ * Dark is default; [data-theme="light"] / .light-mode switches to light.
  */
 
 :root {
-  /* ── Surfaces (Antigravity Dark Slate) ── */
-  --bg-base: #0d0f14;
-  --bg-surface: #12151c;
-  --bg-elevated: #171b24;
-  --bg-overlay: #1d222d;
-  --bg-hover: rgba(255, 255, 255, 0.05);
-  --bg-active: rgba(255, 255, 255, 0.09);
-  --bg-input: #101319;
-  --bg-code: #0b0d12;
+  /* ── Surfaces ── */
+  --bg-base: #070709;
+  --bg-shell: #111114;
+  --bg-surface: #0d0d10;
+  --bg-elevated: #131317;
+  --bg-overlay: #16161a;
+  --bg-input: #0b0b0e;
+  --bg-code: #050507;
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-active: rgba(255, 255, 255, 0.08);
 
-  /* ── Borders & Dividers ── */
-  --border-subtle: rgba(255, 255, 255, 0.07);
-  --border-default: rgba(255, 255, 255, 0.12);
-  --border-strong: rgba(255, 255, 255, 0.2);
-  --border-focus: #5b8def;
+  /* ── Borders ── */
+  --border-subtle: #1c1c21;
+  --border-default: #26262c;
+  --border-strong: #33333a;
+  --border-focus: #2f71e3;
 
-  /* ── Typography Colors ── */
-  --text-primary: #eceef4;
-  --text-secondary: #9aa2b2;
-  --text-muted: #687082;
-  --text-inverse: #0d0f14;
+  /* ── Text ── */
+  --text-primary: #ffffff;
+  --text-secondary: #bcbdc6;
+  --text-muted: #87888f;
+  --text-inverse: #070709;
+  --text-on-accent: #ffffff;
 
-  /* ── Accent (Antigravity Blue-Indigo + Teal) ── */
-  --accent-primary: #5b8def;
-  --accent-primary-hover: #709df5;
-  --accent-primary-muted: rgba(91, 141, 239, 0.15);
-  --accent-secondary: #2dd4bf;
-  --accent-secondary-muted: rgba(45, 212, 191, 0.14);
+  /* ── Accent ── */
+  --accent-primary: #2f71e3;
+  --accent-primary-hover: #4a86ea;
+  --accent-primary-muted: rgba(47, 113, 227, 0.15);
+  --accent-secondary: #6a9fcb;
+  --accent-secondary-muted: rgba(106, 159, 203, 0.14);
 
-  /* ── Semantic Status ── */
-  --status-ok: #22c55e;
-  --status-ok-muted: rgba(34, 197, 94, 0.14);
-  --status-warn: #eab308;
-  --status-warn-muted: rgba(234, 179, 8, 0.14);
-  --status-error: #ef4444;
-  --status-error-muted: rgba(239, 68, 68, 0.14);
-  --status-info: #38bdf8;
-  --status-info-muted: rgba(56, 189, 248, 0.14);
+  /* ── Status ── */
+  --status-ok: #7aae66;
+  --status-ok-muted: rgba(122, 174, 102, 0.14);
+  --status-warn: #f3c949;
+  --status-warn-muted: rgba(243, 201, 73, 0.14);
+  --status-error: #de5555;
+  --status-error-muted: rgba(222, 85, 85, 0.14);
+  --status-info: #6a9fcb;
+  --status-info-muted: rgba(106, 159, 203, 0.14);
 
-  /* ── Syntax Highlighting ── */
-  --syn-keyword: #c084fc;
-  --syn-string: #4ade80;
-  --syn-number: #fb923c;
-  --syn-comment: #64748b;
-  --syn-function: #60a5fa;
-  --syn-type: #2dd4bf;
-  --syn-operator: #94a3b8;
+  /* ── Syntax ── */
+  --syn-keyword: #6a9fcb;
+  --syn-string: #7aae66;
+  --syn-number: #f3c949;
+  --syn-comment: #6b6d76;
+  --syn-function: #2f71e3;
+  --syn-type: #6ab7a8;
+  --syn-operator: #bcbdc6;
 
   /* ── Typography ── */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, ui-sans-serif, system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", "Fira Code", monospace;
 
   --fs-10: 10px;
@@ -70,7 +70,7 @@
   --fw-medium: 500;
   --fw-semibold: 600;
 
-  /* ── Spacing (4px rhythm) ── */
+  /* ── Spacing ── */
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -81,30 +81,28 @@
 
   /* ── Radii ── */
   --radius-xs: 3px;
-  --radius-sm: 5px;
-  --radius-md: 7px;
-  --radius-lg: 10px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
   --radius-full: 9999px;
 
-  /* ── Shadows ── */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.6);
+  /* ── Shadows (overlays only) ── */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.65);
   --shadow-focus: 0 0 0 3px var(--accent-primary-muted);
+  --accent-gradient: var(--accent-primary);
 
-  /* ── Accent Gradient ── */
-  --accent-gradient: linear-gradient(180deg, var(--accent-primary-hover), var(--accent-primary));
-
-  /* ── Layout Dimensions ── */
+  /* ── Layout ── */
   --topbar-h: 40px;
   --statusbar-h: 24px;
   --activity-rail-w: 44px;
 
-  /* ── Transitions ── */
+  /* ── Motion ── */
   --ease-fast: 120ms cubic-bezier(0.2, 0, 0, 1);
   --ease-normal: 200ms cubic-bezier(0.2, 0, 0, 1);
 
-  /* ── Z-index Layers ── */
+  /* ── Z-index ── */
   --z-base: 1;
   --z-sticky: 20;
   --z-dropdown: 50;
@@ -112,52 +110,54 @@
   --z-toast: 150;
 }
 
-/* ── Light Theme ── */
+/* ── Onyx Light ── */
 :root[data-theme="light"],
 :root.light-mode {
-  --bg-base: #f4f5f7;
+  --bg-base: #ffffff;
+  --bg-shell: #fafafa;
   --bg-surface: #ffffff;
-  --bg-elevated: #f8f9fb;
+  --bg-elevated: #ffffff;
   --bg-overlay: #ffffff;
-  --bg-hover: rgba(0, 0, 0, 0.045);
-  --bg-active: rgba(0, 0, 0, 0.08);
   --bg-input: #ffffff;
-  --bg-code: #f1f3f7;
+  --bg-code: #f6f6f8;
+  --bg-hover: rgba(0, 0, 0, 0.04);
+  --bg-active: rgba(0, 0, 0, 0.07);
 
-  --border-subtle: #e5e7eb;
-  --border-default: #d5d8e0;
-  --border-strong: #b8becb;
-  --border-focus: #6d28d9;
+  --border-subtle: #f0f0f2;
+  --border-default: #e8e8ec;
+  --border-strong: #d4d4da;
+  --border-focus: #2f75c3;
 
-  --text-primary: #111827;
-  --text-secondary: #4b5563;
-  --text-muted: #7b8394;
+  --text-primary: #0a0a0c;
+  --text-secondary: #3f3f46;
+  --text-muted: #71717a;
   --text-inverse: #ffffff;
+  --text-on-accent: #ffffff;
 
-  --accent-primary: #6d28d9;
-  --accent-primary-hover: #5b21b6;
-  --accent-primary-muted: rgba(109, 40, 217, 0.1);
-  --accent-secondary: #0d9488;
-  --accent-secondary-muted: rgba(13, 148, 136, 0.1);
+  --accent-primary: #2f75c3;
+  --accent-primary-hover: #2665b0;
+  --accent-primary-muted: rgba(47, 117, 195, 0.10);
+  --accent-secondary: #3e8ed1;
+  --accent-secondary-muted: rgba(62, 142, 209, 0.12);
 
-  --status-ok: #16a34a;
-  --status-ok-muted: rgba(22, 163, 74, 0.12);
-  --status-warn: #ca8a04;
-  --status-warn-muted: rgba(202, 138, 4, 0.12);
-  --status-error: #dc2626;
-  --status-error-muted: rgba(220, 38, 38, 0.12);
-  --status-info: #0284c7;
-  --status-info-muted: rgba(2, 132, 199, 0.12);
+  --status-ok: #58983f;
+  --status-ok-muted: rgba(88, 152, 63, 0.12);
+  --status-warn: #ac830b;
+  --status-warn-muted: rgba(172, 131, 11, 0.12);
+  --status-error: #f05151;
+  --status-error-muted: rgba(240, 81, 81, 0.12);
+  --status-info: #3e8ed1;
+  --status-info-muted: rgba(62, 142, 209, 0.12);
 
-  --syn-keyword: #7c3aed;
-  --syn-string: #15803d;
-  --syn-number: #c2410c;
-  --syn-comment: #6b7280;
-  --syn-function: #1d4ed8;
-  --syn-type: #0f766e;
-  --syn-operator: #475569;
+  --syn-keyword: #2f75c3;
+  --syn-string: #58983f;
+  --syn-number: #ac830b;
+  --syn-comment: #8a8a92;
+  --syn-function: #2665b0;
+  --syn-type: #2f8f7f;
+  --syn-operator: #3f3f46;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
-  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.1);
-  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.16);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.18);
 }
