@@ -1399,12 +1399,16 @@ a {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.58);
+  background: rgba(0, 0, 0, 0.55);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: var(--sp-4);
   z-index: var(--z-modal);
+}
+
+[data-theme="light"] .modal-overlay {
+  background: rgba(10, 10, 12, 0.35);
 }
 
 .modal-card {
@@ -1466,7 +1470,7 @@ a {
   background: var(--bg-overlay);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-md);
   overflow: hidden;
   align-self: flex-start;
   margin-top: 12vh;
@@ -1535,7 +1539,7 @@ a {
   max-width: 340px;
   padding: var(--sp-2) var(--sp-3);
   border-radius: var(--radius-md);
-  background: var(--bg-overlay);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-default);
   box-shadow: var(--shadow-md);
   font-size: var(--fs-12);
@@ -2027,8 +2031,9 @@ a {
 }
 
 .settings-nav-btn.active {
-  background: var(--bg-active);
+  background: var(--bg-elevated);
   color: var(--text-primary);
+  box-shadow: inset 2px 0 0 var(--accent-primary);
 }
 
 .settings-content {
@@ -2391,7 +2396,7 @@ body.is-narrow .right-panel:not(.drawer-open) {
 }
 
 [data-theme="light"] .drawer-scrim {
-  background: rgba(15, 23, 42, 0.32);
+  background: rgba(10, 10, 12, 0.35);
 }
 
 /* ── Compact status bar: drop verbose items instead of overflowing ── */
