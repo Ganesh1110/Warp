@@ -388,8 +388,8 @@ a {
 }
 
 .sidebar-header {
-  height: 36px;
-  min-height: 36px;
+  height: 34px;
+  min-height: 34px;
   padding: 0 var(--sp-3);
   display: flex;
   align-items: center;
@@ -402,7 +402,7 @@ a {
   font-weight: var(--fw-semibold);
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--text-secondary);
+  color: var(--text-muted);
 }
 
 .sidebar-body {
@@ -424,9 +424,9 @@ a {
 .btn-primary-sm {
   height: 28px;
   padding: 0 var(--sp-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--accent-primary);
-  color: #ffffff;
+  color: var(--text-on-accent);
   font-size: var(--fs-12);
   font-weight: var(--fw-medium);
   display: inline-flex;
@@ -443,10 +443,10 @@ a {
 .btn-secondary-sm {
   height: 28px;
   padding: 0 var(--sp-3);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
+  border-radius: var(--radius-md);
+  background: transparent;
   border: 1px solid var(--border-default);
-  color: var(--text-primary);
+  color: var(--text-secondary);
   font-size: var(--fs-12);
   font-weight: var(--fw-medium);
   display: inline-flex;
@@ -457,8 +457,9 @@ a {
 }
 
 .btn-secondary-sm:hover {
-  background: var(--bg-overlay);
+  background: var(--bg-hover);
   border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .input-sm {
@@ -476,6 +477,7 @@ a {
 
 .input-sm:focus {
   border-color: var(--border-focus);
+  box-shadow: var(--shadow-focus);
 }
 
 .section-label {
