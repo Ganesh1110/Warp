@@ -35,7 +35,11 @@
 
   function isLikelyFilePath(val) {
     if (!val || /\s/.test(val) || /^https?:\/\//i.test(val)) return false;
-    return /^[A-Za-z0-9_./@-]+\.[A-Za-z0-9]{1,8}$/.test(val);
+    if (!/^[A-Za-z0-9_./@-]+\.[A-Za-z0-9]{1,8}$/.test(val)) return false;
+    if (typeof CA.isKnownWorkspaceFile === "function") {
+      return CA.isKnownWorkspaceFile(val);
+    }
+    return true;
   }
 
   function renderInline(text) {

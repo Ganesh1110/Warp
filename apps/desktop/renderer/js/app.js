@@ -730,6 +730,10 @@
   // ── Center Chat & Tool Timeline Rendering ─────────────────────────────────
   function renderChatStream() {
     const stream = $("chatStream");
+    const scrollEl = $("chatScroll");
+    const wasNearBottom =
+      scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 72;
+    const prevScrollTop = scrollEl.scrollTop;
     state.codeBlocks.clear();
 
     if (state.timeline.length === 0) {
@@ -950,8 +954,11 @@
       });
     });
 
-    const scrollEl = $("chatScroll");
-    scrollEl.scrollTop = scrollEl.scrollHeight;
+    if (wasNearBottom) {
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+    } else {
+      scrollEl.scrollTop = prevScrollTop;
+    }
   }
 
   function renderToolCardHtml(tool) {
@@ -1816,12 +1823,36 @@
     }
   }
 
+  CA.isKnownWorkspaceFile = (filePath) => {
+    if (!filePath) return false;
+    if (state.openFiles.some((f) => f.path === filePath || f.path.endsWith(`/${filePath}`))) return true;
+    if (state.referencedFiles.has(filePath) || state.modifiedFiles.has(filePath)) return true;
+    if (Array.isArray(state.projectTree) && state.projectTree.length > 0) {
+      return state.projectTree.some(
+        (e) =>
+          e.type === "file" &&
+          (e.path === filePath || e.path.endsWith(`/${filePath}`) || e.path.split("/").pop() === filePath),
+      );
+    }
+    return false;
+  };
+
   async function openProjectFileInEditor(filePath) {
     if (!state.activeProject) return;
+    let targetPath = filePath;
+    if (Array.isArray(state.projectTree) && state.projectTree.length > 0) {
+      const exact = state.projectTree.find((e) => e.type === "file" && e.path === targetPath);
+      if (!exact) {
+        const suffixMatch = state.projectTree.find(
+          (e) => e.type === "file" && (e.path.endsWith(`/${targetPath}`) || e.path.split("/").pop() === targetPath),
+        );
+        if (suffixMatch) targetPath = suffixMatch.path;
+      }
+    }
     try {
-      const res = await rpc.call("project.readFile", { projectId: state.activeProject.id, path: filePath });
+      const res = await rpc.call("project.readFile", { projectId: state.activeProject.id, path: targetPath });
       if (res && typeof res.content === "string") {
-        openInEditor(filePath, res.content, filePath.split(".").pop() || "txt");
+        openInEditor(targetPath, res.content, targetPath.split(".").pop() || "txt");
       }
     } catch (err) {
       toast(`Failed to read file: ${err.message}`, "error");
@@ -1833,7 +1864,7 @@
     const pid = state.activeProject.id;
     const [knowledge, treeRes, gitRes, cpRes] = await Promise.all([
       rpc.call("project.knowledge", { projectId: pid }).catch(() => null),
-      rpc.call("project.tree", { projectId: pid, maxDepth: 3 }).catch(() => null),
+      rpc.call("project.tree", { projectId: pid, maxDepth: 6 }).catch(() => null),
       rpc.call("project.gitStatus", { projectId: pid }).catch(() => null),
       rpc.call("project.checkpoints", { projectId: pid }).catch(() => []),
     ]);
