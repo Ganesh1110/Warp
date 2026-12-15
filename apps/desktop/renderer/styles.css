@@ -691,7 +691,7 @@ a {
 }
 
 .starter-chip:hover {
-  border-color: var(--border-default);
+  border-color: var(--accent-primary);
   background: var(--bg-elevated);
   color: var(--text-primary);
 }
@@ -769,7 +769,7 @@ a {
 
 .msg.error .msg-body {
   background: var(--status-error-muted);
-  border-color: rgba(239, 68, 68, 0.35);
+  border-color: color-mix(in srgb, var(--status-error) 40%, transparent);
   color: var(--status-error);
 }
 
@@ -870,15 +870,15 @@ a {
 }
 
 .tool-card.running {
-  border-color: rgba(124, 92, 255, 0.45);
+  border-color: color-mix(in srgb, var(--accent-primary) 45%, transparent);
 }
 
 .tool-card.awaiting_approval {
-  border-color: rgba(234, 179, 8, 0.5);
+  border-color: color-mix(in srgb, var(--status-warn) 50%, transparent);
 }
 
 .tool-card.failed {
-  border-color: rgba(239, 68, 68, 0.4);
+  border-color: color-mix(in srgb, var(--status-error) 40%, transparent);
 }
 
 .tool-card-header {
