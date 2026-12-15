@@ -5,6 +5,16 @@
   const CA = global.CodeAgent;
   const { $, escapeHtml, Icons, state, rpc, storage, toast, copyText, renderMarkdown, highlightCode } = CA;
 
+  // ── Responsive / drawer state (ephemeral, not persisted) ──────────────────
+  const NARROW_MAX_WIDTH = 980;
+  const COMPACT_MAX_WIDTH = 1100;
+  let drawerSidebarOpen = false;
+  let drawerRightOpen = false;
+  let wasNarrow = null;
+  let lastCenteredView = null;
+
+  const isNarrowLayout = () => window.innerWidth <= NARROW_MAX_WIDTH;
+
   // ── Icon Hydration ────────────────────────────────────────────────────────
   function mountStaticIcons() {
     $("toggleSidebarBtn").innerHTML = Icons.sidebarLeft(16);
@@ -51,13 +61,43 @@
 
   // ── Layout Toggles & Resizing ─────────────────────────────────────────────
   function applyLayoutState() {
-    $("leftSidebar").classList.toggle("collapsed", state.sidebarCollapsed);
-    $("leftResizeHandle").classList.toggle("hidden", state.sidebarCollapsed);
-    $("toggleSidebarBtn").classList.toggle("active", !state.sidebarCollapsed);
+    const narrow = isNarrowLayout();
+    document.body.classList.toggle("is-narrow", narrow);
+    document.body.classList.toggle("is-compact", window.innerWidth <= COMPACT_MAX_WIDTH);
 
-    $("rightPanel").classList.toggle("collapsed", state.rightCollapsed);
-    $("rightResizeHandle").classList.toggle("hidden", state.rightCollapsed);
-    $("toggleRightBtn").classList.toggle("active", !state.rightCollapsed);
+    // Reset transient drawers whenever we cross the responsive breakpoint.
+    if (narrow !== wasNarrow) {
+      drawerSidebarOpen = false;
+      drawerRightOpen = false;
+      wasNarrow = narrow;
+    }
+
+    const leftSidebar = $("leftSidebar");
+    const rightPanel = $("rightPanel");
+
+    if (narrow) {
+      // Side panels become slide-over drawers, closed by default.
+      leftSidebar.classList.remove("collapsed");
+      leftSidebar.classList.toggle("drawer-open", drawerSidebarOpen);
+      rightPanel.classList.remove("collapsed");
+      rightPanel.classList.toggle("drawer-open", drawerRightOpen);
+      $("toggleSidebarBtn").classList.toggle("active", drawerSidebarOpen);
+      $("toggleRightBtn").classList.toggle("active", drawerRightOpen);
+      $("leftResizeHandle").classList.add("hidden");
+      $("rightResizeHandle").classList.add("hidden");
+    } else {
+      leftSidebar.classList.remove("drawer-open");
+      rightPanel.classList.remove("drawer-open");
+      leftSidebar.classList.toggle("collapsed", state.sidebarCollapsed);
+      rightPanel.classList.toggle("collapsed", state.rightCollapsed);
+      $("toggleSidebarBtn").classList.toggle("active", !state.sidebarCollapsed);
+      $("toggleRightBtn").classList.toggle("active", !state.rightCollapsed);
+      $("leftResizeHandle").classList.toggle("hidden", state.sidebarCollapsed);
+      $("rightResizeHandle").classList.toggle("hidden", state.rightCollapsed);
+    }
+
+    const scrim = $("drawerScrim");
+    if (scrim) scrim.classList.toggle("visible", narrow && (drawerSidebarOpen || drawerRightOpen));
 
     $("terminalPanel").classList.toggle("collapsed", state.terminalCollapsed);
     $("terminalResizeHandle").classList.toggle("hidden", state.terminalCollapsed);
@@ -84,6 +124,20 @@
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", String(active));
     });
+
+    // On narrow screens the view strip scrolls — keep the active tab in view.
+    if (narrow) {
+      const strip = document.querySelector(".topbar-center");
+      const activeTab = strip && strip.querySelector(".segmented-btn.active");
+      if (strip && activeTab && lastCenteredView !== state.viewMode) {
+        const c = strip.getBoundingClientRect();
+        const b = activeTab.getBoundingClientRect();
+        strip.scrollLeft += b.left - c.left - (c.width - b.width) / 2;
+        lastCenteredView = state.viewMode;
+      }
+    } else {
+      lastCenteredView = null;
+    }
   }
 
   function setupResizers() {
@@ -2012,14 +2066,34 @@
 
   // ── Helper Toggles ────────────────────────────────────────────────────────
   function toggleSidebar() {
+    if (isNarrowLayout()) {
+      drawerSidebarOpen = !drawerSidebarOpen;
+      if (drawerSidebarOpen) drawerRightOpen = false;
+      applyLayoutState();
+      return;
+    }
     state.sidebarCollapsed = !state.sidebarCollapsed;
     storage.set("sidebarCollapsed", state.sidebarCollapsed);
     applyLayoutState();
   }
 
   function toggleRightPanel() {
+    if (isNarrowLayout()) {
+      drawerRightOpen = !drawerRightOpen;
+      if (drawerRightOpen) drawerSidebarOpen = false;
+      applyLayoutState();
+      return;
+    }
     state.rightCollapsed = !state.rightCollapsed;
     storage.set("rightCollapsed", state.rightCollapsed);
+    applyLayoutState();
+  }
+
+  function closeDrawers() {
+    if (!isNarrowLayout()) return;
+    if (!drawerSidebarOpen && !drawerRightOpen) return;
+    drawerSidebarOpen = false;
+    drawerRightOpen = false;
     applyLayoutState();
   }
 
@@ -2031,6 +2105,8 @@
 
   function setViewMode(mode) {
     state.viewMode = mode;
+    drawerSidebarOpen = false;
+    drawerRightOpen = false;
     applyLayoutState();
     if (mode === "projects") renderProjectsHome();
     if (mode === "editor" || mode === "split") renderEditor();
@@ -2770,6 +2846,19 @@
     $("terminalCloseBtn").addEventListener("click", toggleTerminal);
     $("statusTerminalItem").addEventListener("click", toggleTerminal);
 
+    // Responsive: drawer scrim closes side panels; recompute on resize.
+    const scrim = $("drawerScrim");
+    if (scrim) scrim.addEventListener("click", closeDrawers);
+
+    let resizeRaf = 0;
+    window.addEventListener("resize", () => {
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        applyLayoutState();
+      });
+    });
+
     $("themeToggleBtn").addEventListener("click", () =>
       applyTheme(state.theme === "dark" ? "light" : "dark"),
     );
@@ -2961,7 +3050,11 @@
     document.querySelectorAll(".rail-btn[data-rail]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const target = btn.dataset.rail;
-        if (state.sidebarCollapsed) {
+        if (isNarrowLayout()) {
+          drawerSidebarOpen = true;
+          drawerRightOpen = false;
+          applyLayoutState();
+        } else if (state.sidebarCollapsed) {
           state.sidebarCollapsed = false;
           storage.set("sidebarCollapsed", false);
           applyLayoutState();

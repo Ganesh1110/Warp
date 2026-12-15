@@ -2329,3 +2329,192 @@ a {
 .modal-overlay:not(.hidden) {
   animation: ca-fade-in var(--ease-fast);
 }
+
+/* ══════════════════════════════════════════════════════════════════
+   Responsive layout
+   Driven by body.is-compact (≤1100px) and body.is-narrow (≤900px),
+   toggled from applyLayoutState() in app.js.
+   ══════════════════════════════════════════════════════════════════ */
+
+/* ── Compact toolbar ── */
+body.is-compact .topbar {
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2);
+}
+
+body.is-compact .brand {
+  padding-right: 0;
+}
+
+body.is-compact .brand span:last-child {
+  display: none;
+}
+
+body.is-compact #topbarWorkspaceId,
+body.is-compact #topbarProviderName {
+  display: none;
+}
+
+body.is-compact .pill-btn {
+  max-width: 170px;
+}
+
+/* The model is also selectable in the composer; free up toolbar space */
+body.is-compact #topbarModelBtn {
+  display: none;
+}
+
+/* Let the view switcher scroll instead of squeezing the side controls */
+body.is-compact .topbar-center {
+  flex: 1;
+  max-width: none;
+  min-width: 0;
+  justify-content: flex-start;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+body.is-compact .topbar-center::-webkit-scrollbar {
+  display: none;
+}
+
+body.is-compact .topbar-left,
+body.is-compact .topbar-right {
+  flex-shrink: 0;
+}
+
+/* ── Composer: wrap controls instead of overflowing ── */
+body.is-compact .composer-footer {
+  flex-wrap: wrap;
+  row-gap: var(--sp-2);
+}
+
+body.is-compact .composer-controls-left {
+  flex-wrap: wrap;
+  row-gap: var(--sp-2);
+  min-width: 0;
+}
+
+body.is-compact .composer-controls-right {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+body.is-compact .select-compact {
+  max-width: 62vw;
+}
+
+body.is-compact #composerModelSelect {
+  max-width: min(220px, 62vw);
+}
+
+/* ── Subheaders: wrap rather than clip their action buttons ── */
+body.is-compact .pane-subheader {
+  height: auto;
+  min-height: 36px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  row-gap: 6px;
+}
+
+body.is-compact .pane-subheader-right {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+/* Never let the empty state overflow its column */
+.empty-hero {
+  width: 100%;
+}
+
+/* ── Narrow: side panels become slide-over drawers ── */
+body.is-narrow .resize-handle-x {
+  display: none;
+}
+
+body.is-narrow .sidebar {
+  position: fixed;
+  top: var(--topbar-h);
+  bottom: var(--statusbar-h);
+  left: var(--activity-rail-w);
+  width: min(290px, 80vw);
+  min-width: 0;
+  max-width: none;
+  z-index: calc(var(--z-dropdown) + 2);
+  border-right: 1px solid var(--border-default);
+  box-shadow: var(--shadow-lg);
+}
+
+body.is-narrow .right-panel {
+  position: fixed;
+  top: var(--topbar-h);
+  bottom: var(--statusbar-h);
+  right: 0;
+  width: min(330px, 84vw);
+  min-width: 0;
+  max-width: none;
+  z-index: calc(var(--z-dropdown) + 2);
+  border-left: 1px solid var(--border-default);
+  box-shadow: var(--shadow-lg);
+}
+
+body.is-narrow .sidebar:not(.drawer-open),
+body.is-narrow .right-panel:not(.drawer-open) {
+  display: none;
+}
+
+/* Dimmed backdrop behind an open drawer */
+.drawer-scrim {
+  position: fixed;
+  top: var(--topbar-h);
+  bottom: var(--statusbar-h);
+  left: 0;
+  right: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: var(--z-dropdown);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--ease-fast);
+}
+
+.drawer-scrim.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+[data-theme="light"] .drawer-scrim {
+  background: rgba(15, 23, 42, 0.32);
+}
+
+/* ── Compact status bar: drop verbose items instead of overflowing ── */
+body.is-narrow .statusbar {
+  overflow: hidden;
+}
+
+body.is-narrow #statusModelItem,
+body.is-narrow #statusWorkspaceItem {
+  display: none;
+}
+
+body.is-narrow .conn-pill #topbarConnLabel {
+  display: none;
+}
+
+body.is-narrow .conn-pill {
+  padding: 0 6px;
+}
+
+body.is-narrow .approval-pill span:last-child {
+  display: none;
+}
+
+/* Terminal header can wrap on tiny widths */
+body.is-narrow .terminal-header {
+  height: auto;
+  min-height: 32px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  row-gap: 4px;
+}
