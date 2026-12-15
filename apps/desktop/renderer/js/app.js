@@ -660,7 +660,8 @@
     if (state.timeline.length === 0) {
       stream.innerHTML = `
         <div class="empty-hero">
-          <div class="empty-hero-icon">${Icons.sparkles(20)}</div>
+          <div class="empty-hero-icon">${Icons.sparkles(24)}</div>
+          <span class="empty-hero-kicker">Local-first agent workspace</span>
           <h2>Code Agent Workspace</h2>
           <p>Open a workspace and ask the agent to inspect, edit, test, or explain your codebase.</p>
           <div class="starter-grid">
@@ -2315,7 +2316,7 @@
       <div class="kpi-grid">
         <div class="kpi-card">
           <span class="kpi-label">Execution State</span>
-          <span class="kpi-value">${escapeHtml(state.taskStatus.replace("_", " "))}</span>
+          <span class="kpi-value">${escapeHtml(state.taskStatus.replace("_", " ").replace(/^\w/, (c) => c.toUpperCase()))}</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Tool Calls</span>
