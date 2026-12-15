@@ -3,9 +3,16 @@ import { z } from "zod";
 export const Role = z.enum(["system", "user", "assistant", "tool"]);
 export type Role = z.infer<typeof Role>;
 
+export interface ImageAttachment {
+  name?: string;
+  mimeType?: string;
+  dataUrl: string;
+}
+
 export interface ChatMessage {
   role: Role;
   content: string;
+  images?: ImageAttachment[];
   toolCallId?: string;
   name?: string;
   toolCalls?: ModelToolCall[];

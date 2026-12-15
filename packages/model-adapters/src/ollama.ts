@@ -14,6 +14,7 @@ import { BaseProvider, normalizeToolCalls, parseNdjson, toUsage } from "./base.t
 interface OllamaMessage {
   role: string;
   content: string;
+  images?: string[];
   tool_calls?: { function: { name: string; arguments: Record<string, unknown> } }[];
 }
 
@@ -108,6 +109,9 @@ export class OllamaProvider extends BaseProvider {
   private buildBody(messages: ChatMessage[], options: ChatOptions, stream: boolean): Record<string, unknown> {
     const mapped: OllamaMessage[] = messages.map((m) => {
       const msg: OllamaMessage = { role: m.role, content: m.content };
+      if (m.role === "user" && m.images?.length) {
+        msg.images = m.images.map((img) => img.dataUrl.replace(/^data:[^;]+;base64,/, ""));
+      }
       return msg;
     });
     const body: Record<string, unknown> = {

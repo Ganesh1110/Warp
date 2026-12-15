@@ -126,18 +126,20 @@
               <!-- Fixed Bottom Prompt Composer -->
               <div class="composer-wrap">
                 <form class="composer-box" id="composerForm">
+                  <input type="file" id="screenshotFileInput" accept="image/*" multiple class="hidden" />
                   <div class="mention-popover hidden" id="mentionPopover" role="listbox" aria-label="Mention file"></div>
                   <div class="composer-context-row" id="composerContextRow"></div>
                   <textarea
                     class="composer-input"
                     id="composerInput"
                     rows="2"
-                    placeholder="Ask anything about your codebase..."
+                    placeholder="Ask anything about your codebase... (drag &amp; drop or paste screenshots)"
                     aria-label="Prompt composer"
                   ></textarea>
                   <div class="composer-footer">
                     <div class="composer-controls-left">
                       <button type="button" class="select-compact" id="composerMentionBtn" title="Mention file (@)">@ File</button>
+                      <button type="button" class="select-compact" id="composerAttachImageBtn" title="Attach screenshot or image">Screenshot</button>
                       <select class="select-compact" id="composerModeSelect" aria-label="Agent Mode">
                         <option value="build">Mode: Build</option>
                         <option value="plan">Mode: Plan</option>

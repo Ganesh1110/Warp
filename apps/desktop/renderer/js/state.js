@@ -50,6 +50,7 @@
     toolCalls: new Map(), // callId -> tool item
     codeBlocks: new Map(), // blockId -> { id, lang, code }
     attachedFiles: [], // paths attached in composer
+    attachedImages: [], // [{ id, name, mimeType, dataUrl }]
 
     // Context & Files
     referencedFiles: new Set(),

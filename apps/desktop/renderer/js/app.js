@@ -852,6 +852,15 @@
           state.codeBlocks.set(b.id, b);
         }
 
+        const imagesHtml =
+          Array.isArray(item.images) && item.images.length > 0
+            ? `<div class="msg-images">${item.images
+                .map(
+                  (img) =>
+                    `<img class="msg-image-thumb" src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name || "screenshot")}" title="${escapeHtml(img.name || "screenshot")}" />`,
+                )
+                .join("")}</div>`
+            : "";
         return `
           <article class="msg ${escapeHtml(item.kind)}" data-timeline-id="${escapeHtml(item.id)}">
             <div class="msg-header">
@@ -865,6 +874,7 @@
                 }
               </div>
             </div>
+            ${imagesHtml}
             <div class="msg-body">${rendered.html}</div>
           </article>
         `;
@@ -1392,6 +1402,35 @@
     $("composerInput").focus();
   }
 
+  function attachImageFile(file) {
+    if (!file || !file.type || !file.type.startsWith("image/")) {
+      toast("Only image/screenshot files can be attached.", "warn");
+      return;
+    }
+    if (state.attachedImages.length >= 5) {
+      toast("Maximum 5 screenshots can be attached per message.", "warn");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast("Image is too large (max 10 MB).", "warn");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUrl) return;
+      state.attachedImages.push({
+        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: file.name || `screenshot-${state.attachedImages.length + 1}.png`,
+        mimeType: file.type,
+        dataUrl,
+      });
+      renderComposerContext();
+      $("composerInput").focus();
+    };
+    reader.readAsDataURL(file);
+  }
+
   function renderComposerContext() {
     const row = $("composerContextRow");
     const ws = CA.getActiveWorkspace();
@@ -1408,10 +1447,25 @@
         </span>
       `);
     }
+    for (const img of state.attachedImages) {
+      chips.push(`
+        <span class="context-chip image-chip">
+          <img class="image-chip-thumb" src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}" />
+          <span class="mono">${escapeHtml(img.name)}</span>
+          <button type="button" data-remove-image="${escapeHtml(img.id)}" aria-label="Remove screenshot">×</button>
+        </span>
+      `);
+    }
     row.innerHTML = chips.join("");
     row.querySelectorAll("[data-remove-attach]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.attachedFiles = state.attachedFiles.filter((p) => p !== btn.dataset.removeAttach);
+        renderComposerContext();
+      });
+    });
+    row.querySelectorAll("[data-remove-image]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.attachedImages = state.attachedImages.filter((i) => i.id !== btn.dataset.removeImage);
         renderComposerContext();
       });
     });
@@ -1969,7 +2023,7 @@
   async function sendTask(e) {
     if (e) e.preventDefault();
     const input = $("composerInput");
-    const rawText = input.value.trim();
+    const rawText = input.value.trim() || (state.attachedImages.length > 0 ? "Inspect the attached screenshot(s)." : "");
     if (!rawText) return;
 
     if (state.connectionStatus !== "connected") {
@@ -2003,15 +2057,18 @@
     promptHistoryIdx = -1;
     promptDraft = "";
 
+    const imagesPayload = state.attachedImages.map(({ name, mimeType, dataUrl }) => ({ name, mimeType, dataUrl }));
     input.value = "";
     input.style.height = "auto";
     state.attachedFiles = [];
+    state.attachedImages = [];
     renderComposerContext();
 
     state.timeline.push({
       id: `user-${Date.now()}`,
       kind: "user",
       text: rawText,
+      images: imagesPayload,
       ts: Date.now(),
     });
     renderChatStream();
@@ -2023,6 +2080,7 @@
         providerId: state.activeProviderId,
         model: state.activeModelId,
         message,
+        images: imagesPayload.length > 0 ? imagesPayload : undefined,
         mode: state.agentMode,
         policyMode: state.policyMode,
       });
@@ -3190,6 +3248,58 @@
       input.setSelectionRange(pos, pos);
       input.focus();
       updateMentionFromInput();
+    });
+
+    $("composerAttachImageBtn").addEventListener("click", () => {
+      $("screenshotFileInput").click();
+    });
+
+    $("screenshotFileInput").addEventListener("change", (e) => {
+      const files = Array.from(e.target.files || []);
+      for (const file of files) attachImageFile(file);
+      e.target.value = "";
+    });
+
+    const composerBox = $("composerForm");
+    composerBox.addEventListener("dragenter", (e) => {
+      if (e.dataTransfer?.types?.includes("Files")) {
+        e.preventDefault();
+        composerBox.classList.add("drag-over");
+      }
+    });
+    composerBox.addEventListener("dragover", (e) => {
+      if (e.dataTransfer?.types?.includes("Files")) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        composerBox.classList.add("drag-over");
+      }
+    });
+    composerBox.addEventListener("dragleave", (e) => {
+      if (!composerBox.contains(e.relatedTarget)) {
+        composerBox.classList.remove("drag-over");
+      }
+    });
+    composerBox.addEventListener("drop", (e) => {
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (files.length === 0) return;
+      e.preventDefault();
+      composerBox.classList.remove("drag-over");
+      for (const file of files) {
+        if (file.type.startsWith("image/")) {
+          attachImageFile(file);
+        }
+      }
+    });
+
+    $("composerInput").addEventListener("paste", (e) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const imageItems = items.filter((item) => item.type && item.type.startsWith("image/"));
+      if (imageItems.length === 0) return;
+      e.preventDefault();
+      for (const item of imageItems) {
+        const file = item.getAsFile();
+        if (file) attachImageFile(file);
+      }
     });
 
     $("composerInput").addEventListener("keydown", (e) => {

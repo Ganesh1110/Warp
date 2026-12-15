@@ -10,16 +10,27 @@ import type {
 } from "@code-agent/agent-contracts";
 import { BaseProvider, normalizeToolCalls, parseSse, toUsage } from "./base.ts";
 
+type OpenAIContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 interface OpenAIMessage {
   role: string;
-  content: string | null;
+  content: string | OpenAIContentPart[] | null;
   tool_call_id?: string;
   tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
 }
 
 function toOpenAIMessages(messages: ChatMessage[]): OpenAIMessage[] {
   return messages.map((m) => {
-    const base: OpenAIMessage = { role: m.role, content: m.content };
+    const content: string | OpenAIContentPart[] =
+      m.role === "user" && m.images?.length
+        ? [
+            { type: "text", text: m.content },
+            ...m.images.map((img) => ({ type: "image_url" as const, image_url: { url: img.dataUrl } })),
+          ]
+        : m.content;
+    const base: OpenAIMessage = { role: m.role, content };
     if (m.role === "tool" && m.toolCallId) base.tool_call_id = m.toolCallId;
     if (m.toolCalls?.length) {
       base.tool_calls = m.toolCalls.map((c) => {

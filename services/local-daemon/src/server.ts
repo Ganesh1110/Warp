@@ -513,6 +513,13 @@ export class DaemonServer {
       case "agent.start": {
         const workspaceId = String(params.workspaceId);
         const workspace = this.workspaces.require(workspaceId);
+        const rawImages = Array.isArray(params.images) ? params.images : [];
+        const images = rawImages
+          .filter(
+            (img): img is { dataUrl: string; name?: string; mimeType?: string } =>
+              Boolean(img && typeof img === "object" && typeof (img as { dataUrl?: unknown }).dataUrl === "string"),
+          )
+          .slice(0, 5);
         const sessionId = this.agents.start(
           {
             sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
@@ -520,6 +527,7 @@ export class DaemonServer {
             providerId: String(params.providerId),
             model: String(params.model),
             message: String(params.message),
+            images: images.length ? images : undefined,
             mode: params.mode === "plan" ? "plan" : "build",
             policyMode:
               params.policyMode === "turbo" || params.policyMode === "auto" || params.policyMode === "review"

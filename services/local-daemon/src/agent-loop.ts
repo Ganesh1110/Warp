@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentStep, type ChatMessage, type DaemonEvent, type ModelProvider, type ModelToolCall, type ToolCall, type ToolName } from "@code-agent/agent-contracts";
+import { AgentStep, type ChatMessage, type DaemonEvent, type ImageAttachment, type ModelProvider, type ModelToolCall, type ToolCall, type ToolName } from "@code-agent/agent-contracts";
 import { createExecutionRuntime, TOOL_DEFINITIONS, type ExecutionRuntime } from "@code-agent/execution-runtime";
 import type { ApprovalContext } from "@code-agent/execution-runtime";
 import { extractApprovalPrefix, type PermissionPolicy } from "@code-agent/permission-engine";
@@ -43,6 +43,7 @@ export interface StartAgentInput {
   providerId: string;
   model: string;
   message: string;
+  images?: ImageAttachment[];
   mode?: AgentMode;
   policyMode?: ExecutionPolicyMode;
   maxSteps?: number;
@@ -418,7 +419,11 @@ export class AgentLoop {
     session.status = "running";
     session.abort = new AbortController();
     this.deps.db.updateSessionStatus(session.id, "running");
-    const userMessage: ChatMessage = { role: "user", content: input.message };
+    const userMessage: ChatMessage = {
+      role: "user",
+      content: input.message,
+      ...(input.images?.length ? { images: input.images } : {}),
+    };
     session.messages.push(userMessage);
     this.deps.db.appendMessage({ sessionId: session.id, role: "user", content: input.message });
 
