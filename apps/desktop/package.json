@@ -1,6 +1,6 @@
 {
   "name": "@code-agent/desktop",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "Electron desktop interface for Code Agent",
   "author": "Ganesh Jayaprakash <ganesh@codeagent.dev>",

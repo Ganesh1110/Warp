@@ -43,6 +43,8 @@
     sessions: [],
     activeSessionId: null,
     taskStatus: "idle", // idle | running | awaiting_approval | completed | failed | cancelled
+    agentFocus: "",
+    agentSteps: [], // [{ title, status }]
     streamingAssistantId: null,
     timeline: [], // [{ id, kind: 'user'|'assistant'|'thought'|'error'|'tool', ... }]
     toolCalls: new Map(), // callId -> tool item

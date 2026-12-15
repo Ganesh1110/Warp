@@ -807,7 +807,8 @@ a {
   padding-left: var(--sp-5);
 }
 
-.md-content code.inline-code {
+.md-content code.inline-code,
+.md-content button.chat-file-link {
   font-family: var(--font-mono);
   font-size: 0.9em;
   padding: 1px 5px;
@@ -815,6 +816,22 @@ a {
   background: var(--bg-code);
   border: 1px solid var(--border-subtle);
   color: var(--accent-secondary);
+}
+
+button.chat-file-link {
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--accent-secondary);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+
+button.chat-file-link:hover {
+  color: var(--accent-primary);
+  text-decoration-style: solid;
 }
 
 .code-block {

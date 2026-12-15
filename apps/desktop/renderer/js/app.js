@@ -925,6 +925,14 @@
       });
     });
 
+    stream.querySelectorAll("[data-open-file]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const filePath = el.dataset.openFile;
+        if (filePath) openProjectFileInEditor(filePath);
+      });
+    });
+
     stream.querySelectorAll("[data-toggle-tool]").forEach((hdr) => {
       hdr.addEventListener("click", () => {
         const card = hdr.closest(".tool-card");
@@ -948,13 +956,18 @@
           : JSON.stringify(tool.result, null, 2)
         : "";
 
+    const hasFilePath = typeof tool.arguments?.path === "string" && tool.arguments.path.length > 0;
+    const summaryHtml = hasFilePath
+      ? `<button type="button" class="tool-card-summary mono chat-file-link" data-open-file="${escapeHtml(tool.arguments.path)}" title="Open in Editor / Split View">${escapeHtml(String(summaryArg))}</button>`
+      : `<span class="tool-card-summary mono">${escapeHtml(String(summaryArg))}</span>`;
+
     return `
       <div class="tool-card ${escapeHtml(status)} ${status === "completed" ? "collapsed" : ""}" data-timeline-id="${escapeHtml(tool.id)}">
         <div class="tool-card-header" data-toggle-tool="${escapeHtml(tool.callId)}">
           <div class="tool-card-left">
             ${Icons.cpu(14)}
             <span class="tool-card-name">${escapeHtml(tool.tool)}</span>
-            <span class="tool-card-summary mono">${escapeHtml(String(summaryArg))}</span>
+            ${summaryHtml}
           </div>
           <div class="tool-card-right">
             ${duration ? `<span class="tool-duration">${escapeHtml(duration)}</span>` : ""}
@@ -999,6 +1012,11 @@
             <span class="k">Status</span>
             <span class="status-badge ${escapeHtml(state.taskStatus)}">${escapeHtml(state.taskStatus.replace("_", " "))}</span>
           </div>
+          ${
+            state.agentFocus
+              ? `<div class="info-row"><span class="k">Focus</span><span class="v">${escapeHtml(state.agentFocus)}</span></div>`
+              : ""
+          }
           <div class="info-row">
             <span class="k">Tool Calls</span>
             <span class="v mono">${completed}/${tools.length} done${failed ? ` (${failed} failed)` : ""}</span>
@@ -1008,6 +1026,26 @@
           </div>
         </div>
       </section>
+
+      ${
+        state.agentSteps.length > 0
+          ? `<section>
+        <div class="section-label">Task Steps (${state.agentSteps.filter((s) => s.status === "done").length}/${state.agentSteps.length})</div>
+        ${state.agentSteps
+          .map(
+            (s) => `
+          <div class="list-item">
+            <span class="status-badge ${escapeHtml(s.status === "done" ? "completed" : s.status === "in_progress" ? "running" : s.status)}">${escapeHtml(s.status.replace("_", " "))}</span>
+            <div class="list-item-main">
+              <div class="list-item-title">${escapeHtml(s.title)}</div>
+            </div>
+          </div>
+        `,
+          )
+          .join("")}
+      </section>`
+          : ""
+      }
 
       <section>
         <div class="section-label">Tool Timeline (${tools.length})</div>
@@ -1434,9 +1472,34 @@
       case "agent.started": {
         state.activeSessionId = ev.sessionId;
         state.taskStatus = "running";
+        state.agentFocus = "";
+        state.agentSteps = [];
         state.streamingAssistantId = null;
         renderChrome();
         renderRightPanel();
+        break;
+      }
+
+      case "agent.focus": {
+        state.agentFocus = ev.focus || "";
+        renderRightPanel();
+        break;
+      }
+
+      case "agent.steps": {
+        state.agentSteps = Array.isArray(ev.steps) ? ev.steps : [];
+        renderRightPanel();
+        break;
+      }
+
+      case "agent.subagent.updated": {
+        state.timeline.push({
+          id: `sub-${ev.subagentId}-${Date.now()}`,
+          kind: "thought",
+          text: `Subagent [${ev.role}] (${ev.workspaceMode}): ${ev.status}${ev.summary ? ` — ${ev.summary}` : ""}`,
+          ts: Date.now(),
+        });
+        renderChatStream();
         break;
       }
 
@@ -1510,20 +1573,34 @@
         if (ev.status === "completed") {
           recordCodeChangeFromTool(ev, toolItem);
         }
-        // If read_file succeeded and returned content, make it available in Editor
-        if (ev.tool === "read_file" && ev.status === "completed" && ev.result && typeof ev.result.content === "string") {
-          const p = toolItem?.arguments?.path || ev.result.path;
-          if (p) {
+        // If read_file succeeded, open/refresh it in Editor View
+        if (ev.tool === "read_file" && ev.status === "completed" && ev.result) {
+          const readContent = ev.result.data?.content ?? ev.result.stdout ?? ev.result.content;
+          const p = toolItem?.arguments?.path || ev.result.data?.path || ev.result.path;
+          if (p && typeof readContent === "string") {
             const existing = state.openFiles.find((f) => f.path === p);
-            if (!existing) {
+            if (existing) {
+              existing.content = readContent;
+            } else {
               state.openFiles.push({
                 path: p,
                 name: p.split("/").pop() || p,
-                content: ev.result.content,
+                content: readContent,
                 lang: p.split(".").pop() || "txt",
               });
-              if (!state.activeFilePath) state.activeFilePath = p;
-              renderEditor();
+            }
+            if (!state.activeFilePath) state.activeFilePath = p;
+            renderEditor();
+          }
+        }
+        // If write_file or apply_patch succeeded, open/refresh the edited file in Editor View
+        if ((ev.tool === "write_file" || ev.tool === "apply_patch") && ev.status === "completed") {
+          const p = toolItem?.arguments?.path || ev.result?.data?.path || ev.result?.path;
+          if (p) {
+            if (state.activeProject?.id) {
+              void openProjectFileInEditor(p);
+            } else if (ev.tool === "write_file" && typeof toolItem?.arguments?.content === "string") {
+              openInEditor(p, toolItem.arguments.content, p.split(".").pop() || "txt");
             }
           }
         }
@@ -1704,7 +1781,8 @@
       rpc.call("project.checkpoints", { projectId: pid }).catch(() => []),
     ]);
     if (knowledge) state.projectKnowledge = knowledge;
-    if (treeRes && Array.isArray(treeRes.entries)) state.projectTree = treeRes.entries;
+    const treeEntries = Array.isArray(treeRes) ? treeRes : Array.isArray(treeRes?.entries) ? treeRes.entries : null;
+    if (treeEntries) state.projectTree = treeEntries;
     if (gitRes) state.gitStatus = gitRes;
     state.checkpoints = Array.isArray(cpRes) ? cpRes : [];
     renderCheckpointsSelect();
@@ -2561,23 +2639,26 @@
       };
       state.codeChanges.push(change);
       state.activeChangeId = change.id;
-    } else if (ev.tool === "git_diff" && ev.result && typeof ev.result.diff === "string" && ev.result.diff.trim()) {
-      const lines = ev.result.diff.split("\n");
-      const added = lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length;
-      const removed = lines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length;
-      const change = {
-        id: `chg-${ev.callId}`,
-        path: args.path || "workspace (git diff)",
-        tool: ev.tool,
-        kind: "diff",
-        diffText: ev.result.diff,
-        added,
-        removed,
-        ts: Date.now(),
-        reviewed: false,
-      };
-      state.codeChanges.push(change);
-      state.activeChangeId = change.id;
+    } else if (ev.tool === "git_diff" && ev.result) {
+      const diffStr = ev.result.data?.diff ?? ev.result.stdout ?? ev.result.diff;
+      if (typeof diffStr === "string" && diffStr.trim()) {
+        const lines = diffStr.split("\n");
+        const added = lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length;
+        const removed = lines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length;
+        const change = {
+          id: `chg-${ev.callId}`,
+          path: args.path || "workspace (git diff)",
+          tool: ev.tool,
+          kind: "diff",
+          diffText: diffStr,
+          added,
+          removed,
+          ts: Date.now(),
+          reviewed: false,
+        };
+        state.codeChanges.push(change);
+        state.activeChangeId = change.id;
+      }
     }
   }
 

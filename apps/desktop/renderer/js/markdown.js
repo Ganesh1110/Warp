@@ -33,10 +33,26 @@
     );
   };
 
+  function isLikelyFilePath(val) {
+    if (!val || /\s/.test(val) || /^https?:\/\//i.test(val)) return false;
+    return /^[A-Za-z0-9_./@-]+\.[A-Za-z0-9]{1,8}$/.test(val);
+  }
+
   function renderInline(text) {
     let out = CA.escapeHtml(text);
-    // Inline code
-    out = out.replace(/`([^`]+)`/g, (_, code) => `<code class="inline-code">${code}</code>`);
+    // Markdown links to local files: [label](file:///path) or [label](relative/path)
+    out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, href) => {
+      if (/^https?:\/\//i.test(href)) return m;
+      const cleanPath = href.replace(/^file:\/\//i, "").replace(/#L\d+(?:-L?\d+)?$/, "");
+      if (!cleanPath) return m;
+      return `<button type="button" class="inline-code chat-file-link" data-open-file="${cleanPath}" title="Open in Editor / Split View">${label}</button>`;
+    });
+    // Inline code (clickable when it looks like a file path)
+    out = out.replace(/`([^`]+)`/g, (_, code) =>
+      isLikelyFilePath(code)
+        ? `<button type="button" class="inline-code chat-file-link" data-open-file="${code}" title="Open in Editor / Split View">${code}</button>`
+        : `<code class="inline-code">${code}</code>`,
+    );
     // Bold
     out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     // Italic
