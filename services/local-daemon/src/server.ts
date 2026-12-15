@@ -96,13 +96,23 @@ export class DaemonServer {
 
   private async bootstrapFromDb(): Promise<void> {
     for (const config of this.db.listProviders()) {
-      await this.registry.register(config);
+      try {
+        await this.registry.register(config);
+      } catch (err) {
+        this.log(`failed to register provider ${config.id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   }
 
   async start(): Promise<{ port: number; host: string; token: string }> {
     await this.bootstrapFromDb();
-    await new Promise<void>((resolvePromise) => this.http.listen(this.port, this.host, resolvePromise));
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      this.http.once("error", rejectPromise);
+      this.http.listen(this.port, this.host, () => {
+        this.http.off("error", rejectPromise);
+        resolvePromise();
+      });
+    });
     this.log(`listening on http://${this.host}:${this.port}`);
     if (!this.authDisabled) this.log(`auth token: ${this.token}`);
     return { port: this.port, host: this.host, token: this.token };
@@ -471,7 +481,11 @@ export class DaemonServer {
         const rawConfig = params.config as ProviderConfig;
         if (!rawConfig?.id || !rawConfig.baseUrl || !rawConfig.kind) throw new Error("Invalid provider config");
         const apiKey = typeof params.apiKey === "string" ? params.apiKey.trim() : "";
-        const config: ProviderConfig = { ...rawConfig };
+        const existing = this.db.listProviders().find((p) => p.id === rawConfig.id);
+        const config: ProviderConfig = {
+          ...rawConfig,
+          apiKeyRef: rawConfig.apiKeyRef || existing?.apiKeyRef,
+        };
         if (apiKey) {
           const ref = config.apiKeyRef || `secure-store:${config.id}`;
           config.apiKeyRef = ref;
@@ -479,6 +493,11 @@ export class DaemonServer {
             ? `CODE_AGENT_SECRET_${ref.slice("secure-store:".length).replace(/[^a-zA-Z0-9]/g, "_").toUpperCase()}`
             : ref;
           this.saveLocalSecret(name, apiKey);
+        } else {
+          const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?/i.test(config.baseUrl);
+          if (!isLocal && (!config.apiKeyRef || !this.resolveSecret(config.apiKeyRef))) {
+            throw new Error(`API key is required for ${config.label || config.id}. Enter your API key in Models → Add Provider.`);
+          }
         }
         this.db.upsertProvider(config);
         await this.registry.register(config);

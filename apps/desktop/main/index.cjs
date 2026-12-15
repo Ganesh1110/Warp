@@ -2,9 +2,28 @@ const { app, BrowserWindow, dialog, ipcMain } = require("electron");
 const { spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
+const net = require("node:net");
 const path = require("node:path");
 
 const DEFAULT_PORT = Number(process.env.CODE_AGENT_PORT || 4319);
+
+function findAvailablePort(preferredPort) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once("error", () => {
+      const fallback = net.createServer();
+      fallback.once("error", () => resolve(preferredPort));
+      fallback.listen(0, "127.0.0.1", () => {
+        const addr = fallback.address();
+        const port = typeof addr === "object" && addr ? addr.port : preferredPort;
+        fallback.close(() => resolve(port));
+      });
+    });
+    probe.listen(preferredPort, "127.0.0.1", () => {
+      probe.close(() => resolve(preferredPort));
+    });
+  });
+}
 let daemonProcess = null;
 let daemonConfig = {
   url: process.env.CODE_AGENT_DAEMON_URL || `ws://127.0.0.1:${DEFAULT_PORT}`,
@@ -25,15 +44,16 @@ function resolveDaemonPaths() {
   return null;
 }
 
-function startBundledDaemon() {
-  if (process.env.CODE_AGENT_AUTO_DAEMON === "0") return Promise.resolve();
+async function startBundledDaemon() {
+  if (process.env.CODE_AGENT_AUTO_DAEMON === "0") return;
   const paths = resolveDaemonPaths();
-  if (!paths) return Promise.resolve();
+  if (!paths) return;
 
+  const port = await findAvailablePort(DEFAULT_PORT);
   const token = process.env.CODE_AGENT_TOKEN || randomUUID();
   const dbPath = path.join(app.getPath("userData"), "code-agent.db");
   daemonConfig = {
-    url: `ws://127.0.0.1:${DEFAULT_PORT}`,
+    url: `ws://127.0.0.1:${port}`,
     token,
     managed: true,
     error: "",
@@ -51,11 +71,12 @@ function startBundledDaemon() {
 
     daemonProcess = spawn(
       process.execPath,
-      [paths.entry, "--port", String(DEFAULT_PORT), "--db", dbPath, "--token", token],
+      [paths.entry, "--port", String(port), "--db", dbPath, "--token", token],
       {
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: "1",
+          NODE_NO_WARNINGS: "1",
           CODE_AGENT_SCHEMA_PATH: paths.schema,
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -67,6 +88,7 @@ function startBundledDaemon() {
       const text = chunk.toString();
       process.stdout.write(`[daemon] ${text}`);
       if (text.includes("listening on")) {
+        daemonConfig.error = "";
         clearTimeout(timer);
         done();
       }
@@ -74,7 +96,9 @@ function startBundledDaemon() {
     daemonProcess.stderr?.on("data", (chunk) => {
       const text = chunk.toString();
       process.stderr.write(`[daemon] ${text}`);
-      daemonConfig.error = text.slice(0, 300);
+      if (!text.includes("ExperimentalWarning")) {
+        daemonConfig.error = text.slice(0, 300);
+      }
     });
     daemonProcess.on("error", (err) => {
       daemonConfig.error = err.message;

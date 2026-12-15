@@ -1934,6 +1934,76 @@ button.chat-file-link:hover {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-primary) 25%, transparent);
 }
 
+.add-context-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: background var(--ease-fast), color var(--ease-fast);
+}
+
+.add-context-btn:hover {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.add-context-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: 210px;
+  background: var(--bg-overlay);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 6px;
+  z-index: var(--z-dropdown);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.add-context-header {
+  padding: 4px 8px 6px;
+  font-size: var(--fs-11);
+  font-weight: var(--fw-semibold);
+  color: var(--text-muted);
+}
+
+.add-context-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-13);
+  text-align: left;
+  cursor: pointer;
+}
+
+.add-context-item:hover {
+  background: var(--bg-hover);
+}
+
+.add-context-icon {
+  width: 18px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
 .image-chip {
   padding-left: 4px;
 }

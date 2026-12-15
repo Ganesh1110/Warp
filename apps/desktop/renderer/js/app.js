@@ -1764,7 +1764,10 @@
       state.providers = providers || [];
       state.sessions = sessions || [];
 
-      if (state.providers.length > 0 && !state.providers.some((p) => p.id === state.activeProviderId)) {
+      if (state.providers.length === 0) {
+        state.activeProviderId = "";
+        state.activeModelId = "";
+      } else if (!state.providers.some((p) => p.id === state.activeProviderId)) {
         state.activeProviderId = state.providers[0].id;
         state.activeModelId = state.providers[0].model || "";
       }
@@ -2039,8 +2042,8 @@
     }
 
     if (!state.activeProviderId || !state.activeModelId) {
-      toast("Select a provider and model first", "warn");
-      openSettingsModal();
+      toast("Select or register a provider and model first", "warn");
+      openSettingsModal("providers");
       return;
     }
 
@@ -3091,6 +3094,13 @@
         toast("Provider ID, Kind, and Base URL are required", "warn");
         return;
       }
+      const isLocalBase = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?/i.test(baseUrl);
+      const existingProv = state.providers.find((p) => p.id === id);
+      if (!isLocalBase && !apiKey && !existingProv?.apiKeyRef) {
+        toast("API Key is required for hosted providers (Gemini, OpenAI, Groq, InfoSpica)", "warn");
+        $("provApiKeyInput").focus();
+        return;
+      }
       const config = {
         id,
         kind,
@@ -3237,26 +3247,82 @@
     $("newChatHeaderBtn").addEventListener("click", startNewChat);
     $("sidebarNewChatBtn").addEventListener("click", startNewChat);
 
-    $("composerMentionBtn").addEventListener("click", () => {
-      const input = $("composerInput");
-      const cursor = input.selectionStart ?? input.value.length;
-      const before = input.value.slice(0, cursor);
-      const after = input.value.slice(cursor);
-      const prefix = before && !/\s$/.test(before) ? " @" : "@";
-      input.value = before + prefix + after;
-      const pos = before.length + prefix.length;
-      input.setSelectionRange(pos, pos);
-      input.focus();
-      updateMentionFromInput();
+    const addCtxPopover = $("addContextPopover");
+    const addCtxBtn = $("composerAddContextBtn");
+
+    addCtxBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      addCtxPopover.classList.toggle("hidden");
     });
 
-    $("composerAttachImageBtn").addEventListener("click", () => {
-      $("screenshotFileInput").click();
+    document.addEventListener("click", (e) => {
+      if (!addCtxPopover.classList.contains("hidden") && !addCtxPopover.contains(e.target) && e.target !== addCtxBtn) {
+        addCtxPopover.classList.add("hidden");
+      }
+    });
+
+    addCtxPopover.querySelectorAll("[data-ctx-action]").forEach((item) => {
+      item.addEventListener("click", async () => {
+        const action = item.dataset.ctxAction;
+        addCtxPopover.classList.add("hidden");
+        const input = $("composerInput");
+
+        if (action === "files") {
+          $("screenshotFileInput").click();
+          return;
+        }
+        if (action === "folder") {
+          await pickAndOpenWorkspace();
+          return;
+        }
+        if (action === "mentions") {
+          const cursor = input.selectionStart ?? input.value.length;
+          const before = input.value.slice(0, cursor);
+          const after = input.value.slice(cursor);
+          const prefix = before && !/\s$/.test(before) ? " @" : "@";
+          input.value = before + prefix + after;
+          const pos = before.length + prefix.length;
+          input.setSelectionRange(pos, pos);
+          input.focus();
+          updateMentionFromInput();
+          return;
+        }
+        if (action === "actions") {
+          const actions = [
+            { label: "/plan — Switch to Plan mode (read-only)", apply: () => { state.agentMode = "plan"; $("composerModeSelect").value = "plan"; storage.set("agentMode", "plan"); toast("Switched to Plan mode", "ok"); } },
+            { label: "/build — Switch to Build mode", apply: () => { state.agentMode = "build"; $("composerModeSelect").value = "build"; storage.set("agentMode", "build"); toast("Switched to Build mode", "ok"); } },
+            { label: "/undo — Undo last agent edit", apply: async () => { if (!state.activeProject) return toast("Open a project first", "warn"); try { await rpc.call("project.undo", { projectId: state.activeProject.id }); toast("Undid last snapshot", "ok"); await refreshProjectContext(); } catch (err) { toast(err.message, "error"); } } },
+            { label: "/redo — Redo snapshot", apply: async () => { if (!state.activeProject) return toast("Open a project first", "warn"); try { await rpc.call("project.redo", { projectId: state.activeProject.id }); toast("Redid snapshot", "ok"); await refreshProjectContext(); } catch (err) { toast(err.message, "error"); } } },
+            { label: "/new — Start new chat", apply: () => startNewChat() },
+          ];
+          const pop = $("mentionPopover");
+          pop.innerHTML = `<div class="mention-header">Actions</div>` + actions.map((a, i) => `<div class="mention-item" data-action-idx="${i}"><span class="mono">${escapeHtml(a.label)}</span></div>`).join("");
+          pop.classList.remove("hidden");
+          pop.querySelectorAll("[data-action-idx]").forEach((el) => {
+            el.addEventListener("click", () => {
+              pop.classList.add("hidden");
+              actions[Number(el.dataset.actionIdx)]?.apply();
+            });
+          });
+          return;
+        }
+        if (action === "browser") {
+          const snippet = "Verify http://127.0.0.1:3000 using browser_verify";
+          input.value = input.value ? `${input.value.trim()} ${snippet}` : snippet;
+          input.focus();
+        }
+      });
     });
 
     $("screenshotFileInput").addEventListener("change", (e) => {
       const files = Array.from(e.target.files || []);
-      for (const file of files) attachImageFile(file);
+      for (const file of files) {
+        if (file.type && file.type.startsWith("image/")) {
+          attachImageFile(file);
+        } else {
+          attachFileToComposer(file.name);
+        }
+      }
       e.target.value = "";
     });
 

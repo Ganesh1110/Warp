@@ -126,20 +126,42 @@
               <!-- Fixed Bottom Prompt Composer -->
               <div class="composer-wrap">
                 <form class="composer-box" id="composerForm">
-                  <input type="file" id="screenshotFileInput" accept="image/*" multiple class="hidden" />
+                  <input type="file" id="screenshotFileInput" accept="image/*,.txt,.md,.ts,.tsx,.js,.jsx,.json,.py,.css,.html,.yml,.yaml" multiple class="hidden" />
                   <div class="mention-popover hidden" id="mentionPopover" role="listbox" aria-label="Mention file"></div>
+                  <div class="add-context-popover hidden" id="addContextPopover" role="menu" aria-label="Add Context">
+                    <div class="add-context-header">Add Context</div>
+                    <button type="button" class="add-context-item" data-ctx-action="files" role="menuitem">
+                      <span class="add-context-icon">&#128206;</span>
+                      <span>Files</span>
+                    </button>
+                    <button type="button" class="add-context-item" data-ctx-action="folder" role="menuitem">
+                      <span class="add-context-icon">&#128193;</span>
+                      <span>Folder</span>
+                    </button>
+                    <button type="button" class="add-context-item" data-ctx-action="mentions" role="menuitem">
+                      <span class="add-context-icon">@</span>
+                      <span>Mentions</span>
+                    </button>
+                    <button type="button" class="add-context-item" data-ctx-action="actions" role="menuitem">
+                      <span class="add-context-icon">/</span>
+                      <span>Actions</span>
+                    </button>
+                    <button type="button" class="add-context-item" data-ctx-action="browser" role="menuitem">
+                      <span class="add-context-icon">&#127760;</span>
+                      <span>Browser</span>
+                    </button>
+                  </div>
                   <div class="composer-context-row" id="composerContextRow"></div>
                   <textarea
                     class="composer-input"
                     id="composerInput"
                     rows="2"
-                    placeholder="Ask anything about your codebase... (drag &amp; drop or paste screenshots)"
+                    placeholder="Ask anything, @ to mention, / for actions, or drop screenshots..."
                     aria-label="Prompt composer"
                   ></textarea>
                   <div class="composer-footer">
                     <div class="composer-controls-left">
-                      <button type="button" class="select-compact" id="composerMentionBtn" title="Mention file (@)">@ File</button>
-                      <button type="button" class="select-compact" id="composerAttachImageBtn" title="Attach screenshot or image">Screenshot</button>
+                      <button type="button" class="add-context-btn" id="composerAddContextBtn" title="Add Context (Files, Folder, Mentions, Actions, Browser)" aria-label="Add Context">+</button>
                       <select class="select-compact" id="composerModeSelect" aria-label="Agent Mode">
                         <option value="build">Mode: Build</option>
                         <option value="plan">Mode: Plan</option>
