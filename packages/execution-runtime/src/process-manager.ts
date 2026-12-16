@@ -177,8 +177,17 @@ export class ProcessManager {
   async stopAll(options: { graceMs?: number; timeoutMs?: number } = {}): Promise<void> {
     const graceMs = options.graceMs ?? 400;
     const timeoutMs = options.timeoutMs ?? 2000;
-    const active: InternalProcess[] = [];
+    const isGroupAlive = (pid: number | undefined): boolean => {
+      if (!pid || process.platform === "win32") return false;
+      try {
+        process.kill(-pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
 
+    const active: InternalProcess[] = [];
     for (const proc of this.processes.values()) {
       if (proc.record.state === "running") {
         proc.record.state = "stopped";
@@ -187,33 +196,36 @@ export class ProcessManager {
         if (proc.timer) clearTimeout(proc.timer);
         proc.handle.kill("SIGTERM");
       }
-      if (!proc.exited) {
+      if (!proc.exited || isGroupAlive(proc.handle.pid)) {
         active.push(proc);
       }
     }
 
     if (active.length === 0) return;
 
-    const allExited = Promise.all(active.map((p) => p.exitPromise)).then(() => true);
-    const graceDone = await Promise.race([
-      allExited,
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), graceMs)),
-    ]);
-    if (graceDone) return;
+    const allDone = (): boolean =>
+      active.every((p) => p.exited && !isGroupAlive(p.handle.pid));
+
+    const graceDeadline = Date.now() + graceMs;
+    while (!allDone() && Date.now() < graceDeadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (allDone()) return;
 
     for (const proc of active) {
-      if (!proc.exited) {
+      if (!proc.exited || isGroupAlive(proc.handle.pid)) {
         proc.handle.kill("SIGKILL");
       }
     }
 
-    const remainingMs = Math.max(50, timeoutMs - graceMs);
-    const forcedDone = await Promise.race([
-      allExited,
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), remainingMs)),
-    ]);
-    if (!forcedDone) {
-      const stuck = active.filter((p) => !p.exited).map((p) => p.record.processId);
+    const finalDeadline = Date.now() + Math.max(50, timeoutMs - graceMs);
+    while (!allDone() && Date.now() < finalDeadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (!allDone()) {
+      const stuck = active
+        .filter((p) => !p.exited || isGroupAlive(p.handle.pid))
+        .map((p) => p.record.processId);
       throw new Error(`Timed out waiting for processes to exit: ${stuck.join(", ")}`);
     }
   }
