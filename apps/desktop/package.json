@@ -2,12 +2,12 @@
   "name": "@code-agent/desktop",
   "version": "0.3.4",
   "private": true,
-  "description": "Electron desktop interface for Code Agent",
+  "description": "Electron desktop interface for Warp",
   "author": "Ganesh Jayaprakash <ganesh@codeagent.dev>",
-  "homepage": "https://github.com/Ganesh1110/code-agent",
+  "homepage": "https://github.com/Ganesh1110/Warp",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Ganesh1110/code-agent.git"
+    "url": "https://github.com/Ganesh1110/Warp.git"
   },
   "main": "main/index.cjs",
   "scripts": {
@@ -28,8 +28,8 @@
     "esbuild": "^0.25.0"
   },
   "build": {
-    "appId": "dev.codeagent.desktop",
-    "productName": "CodeAgent",
+    "appId": "dev.warp.desktop",
+    "productName": "Warp",
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "publish": {
       "provider": "github"

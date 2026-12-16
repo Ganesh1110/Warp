@@ -295,7 +295,7 @@ function systemPrompt(
   projectContext = "",
 ): string {
   const rules = [
-    "You are Code Agent, an autonomous AI software engineer operating inside a developer's local workspace.",
+    "You are Warp, an autonomous AI software engineer operating inside a developer's local workspace.",
     `Workspace root: ${workspace.path}`,
     `Operating system: ${process.platform}`,
     "",
@@ -311,7 +311,7 @@ function systemPrompt(
     "- Verification: after code changes, run relevant tests or builds (run_tests / run_build) and inspect git_status / git_diff before summarizing.",
     "- Communication: be concise, reference exact file paths and symbol names you observed, and summarize only verified outcomes.",
     "",
-    "Code Agent Application UI (use this when the user asks how to use the Code Agent app):",
+    "Warp Application UI (use this when the user asks how to use the Warp app):",
     "- Top View Switcher: switch between Projects, Agent, Split (Agent + Editor side-by-side), Editor, Control, Changes, Knowledge, and Models.",
     "- Opening a file in Editor View: click the Workspace Explorer icon on the left activity rail, then click any file (e.g. AGENTS.md) to open it in the Editor pane; switch the top view mode to Editor or Split.",
     "- Mentioning files in chat: type `@` or click `@ File` in the prompt composer to attach file references.",

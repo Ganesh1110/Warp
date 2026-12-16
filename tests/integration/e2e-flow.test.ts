@@ -25,7 +25,7 @@ afterEach(() => {
   }
 });
 
-describe("Code Agent E2E flow", () => {
+describe("Warp E2E flow", () => {
   it("runs rules/skills, focus/steps, approval, post-edit diagnostics, repo map, and undo/redo end-to-end", async () => {
     const repo = mkdtempSync(join(tmpdir(), "code-agent-e2e-"));
     tempDirs.push(repo);
@@ -124,7 +124,7 @@ describe("Code Agent E2E flow", () => {
 
     expect(finished).toBe(true);
     expect(systemPromptSeen).toContain("Always export typed helpers.");
-    expect(systemPromptSeen).toContain("Code Agent Application UI");
+    expect(systemPromptSeen).toContain("Warp Application UI");
     expect(systemPromptSeen).not.toContain("Verify types before finishing."); // progressive disclosure
     expect(sawSkillBodyInToolResult).toBe(true);
     expect(sawTypeErrorInDiagnostics).toBe(true);

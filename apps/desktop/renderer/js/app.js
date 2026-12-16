@@ -741,7 +741,7 @@
         <div class="empty-hero">
           <div class="empty-hero-icon">${Icons.sparkles(24)}</div>
           <span class="empty-hero-kicker">Local-first agent workspace</span>
-          <h2>Code Agent Workspace</h2>
+          <h2>Warp Workspace</h2>
           <p>Open a workspace and ask the agent to inspect, edit, test, or explain your codebase.</p>
           <div class="starter-grid">
             <button type="button" class="starter-chip" data-starter="Inspect the project structure and summarize the architecture.">Inspect project structure &amp; architecture</button>
@@ -845,7 +845,7 @@
             item.kind === "user"
               ? "You"
               : item.kind === "assistant"
-                ? "Code Agent"
+                ? "Warp"
                 : "Error";
         const rendered =
           item.kind === "assistant"

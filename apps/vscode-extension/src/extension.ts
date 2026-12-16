@@ -49,16 +49,16 @@ async function ensureClient(): Promise<DaemonClient> {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  output = vscode.window.createOutputChannel("Code Agent");
+  output = vscode.window.createOutputChannel("Warp");
   context.subscriptions.push(output);
 
   context.subscriptions.push(
     vscode.commands.registerCommand("codeAgent.connect", async () => {
       try {
         await ensureClient();
-        vscode.window.showInformationMessage("Code Agent connected.");
+        vscode.window.showInformationMessage("Warp connected.");
       } catch (error) {
-        vscode.window.showErrorMessage(`Code Agent connection failed: ${(error as Error).message}`);
+        vscode.window.showErrorMessage(`Warp connection failed: ${(error as Error).message}`);
       }
     }),
   );
@@ -75,7 +75,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const ws = (await daemon.request("workspace.open", { path: folder.uri.fsPath })) as { id: string; name: string };
         workspaceId = ws.id;
         output.appendLine(`Workspace opened: ${ws.name} (${ws.id})`);
-        vscode.window.showInformationMessage(`Code Agent workspace: ${ws.name}`);
+        vscode.window.showInformationMessage(`Warp workspace: ${ws.name}`);
       } catch (error) {
         vscode.window.showErrorMessage(`Failed to open workspace: ${(error as Error).message}`);
       }
@@ -85,7 +85,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand("codeAgent.runTask", async () => {
       if (!workspaceId) {
-        vscode.window.showWarningMessage("Run 'Code Agent: Open Current Workspace' first.");
+        vscode.window.showWarningMessage("Run 'Warp: Open Current Workspace' first.");
         return;
       }
       const task = await vscode.window.showInputBox({ prompt: "Describe the coding task" });
@@ -112,7 +112,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("codeAgent.cancel", async () => {
       if (!client || !sessionId) return;
       await client.request("agent.cancel", { sessionId });
-      vscode.window.showInformationMessage("Code Agent task cancelled.");
+      vscode.window.showInformationMessage("Warp task cancelled.");
     }),
   );
 }

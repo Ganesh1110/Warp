@@ -69,7 +69,7 @@ jobs:
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: code-agent-${{ matrix.os }}
+          name: warp-${{ matrix.os }}
           path: |
             apps/desktop/dist/*.dmg
             apps/desktop/dist/*.zip

@@ -1,6 +1,6 @@
 {
   "name": "@code-agent/vscode-extension",
-  "displayName": "Code Agent",
+  "displayName": "Warp",
   "description": "Local-first, model-independent AI coding assistant",
   "version": "0.1.0",
   "private": true,
@@ -12,18 +12,18 @@
   "activationEvents": ["onCommand:codeAgent.connect"],
   "contributes": {
     "commands": [
-      { "command": "codeAgent.connect", "title": "Code Agent: Connect to Daemon" },
-      { "command": "codeAgent.openWorkspace", "title": "Code Agent: Open Current Workspace" },
-      { "command": "codeAgent.runTask", "title": "Code Agent: Run Task" },
-      { "command": "codeAgent.cancel", "title": "Code Agent: Cancel Task" }
+      { "command": "codeAgent.connect", "title": "Warp: Connect to Daemon" },
+      { "command": "codeAgent.openWorkspace", "title": "Warp: Open Current Workspace" },
+      { "command": "codeAgent.runTask", "title": "Warp: Run Task" },
+      { "command": "codeAgent.cancel", "title": "Warp: Cancel Task" }
     ],
     "configuration": {
-      "title": "Code Agent",
+      "title": "Warp",
       "properties": {
         "codeAgent.daemonUrl": {
           "type": "string",
           "default": "ws://127.0.0.1:4319",
-          "description": "WebSocket URL of the local Code Agent daemon."
+          "description": "WebSocket URL of the local Warp daemon."
         },
         "codeAgent.token": {
           "type": "string",

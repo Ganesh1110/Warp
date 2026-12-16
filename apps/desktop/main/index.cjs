@@ -211,7 +211,7 @@ function setupAutoUpdater() {
       defaultId: 0,
       cancelId: 1,
       title: "Update Ready",
-      message: `Code Agent v${version} is ready to install.`,
+      message: `Warp v${version} is ready to install.`,
       detail: "Restart the application now to apply the update.",
     });
     if (res.response === 0) {
@@ -256,7 +256,7 @@ ipcMain.handle("uninstall:confirm", async (event) => {
     buttons: ["Keep Data", "Delete Data"],
     defaultId: 0,
     cancelId: 1,
-    title: "Uninstall Code Agent",
+    title: "Uninstall Warp",
     message: "Do you want to remove your application data (databases, settings, cache)?",
     detail: "Your projects and chat history will be preserved if you choose to keep data, but all application state will be reset.",
   });

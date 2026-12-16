@@ -1,4 +1,4 @@
-# code-agent
+# Warp
 
 A local-first, model-independent AI coding assistant. One agent platform, two
 interfaces: a desktop app and a VS Code extension. Both talk to the same local

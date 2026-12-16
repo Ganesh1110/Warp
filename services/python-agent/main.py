@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-app = FastAPI(title="Code Agent Python Service", version="0.1.0")
+app = FastAPI(title="Warp Python Service", version="0.1.0")
 
 
 class PlanRequest(BaseModel):
