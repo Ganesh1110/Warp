@@ -92,12 +92,14 @@
       { key: "Verifying", match: (n) => ["run_tests", "git_status", "git_diff"].includes(n) },
     ];
     const seen = new Set(tools.map((t) => t.tool));
-    const activeTool = tools.find((t) => t.status === "running") || tools[tools.length - 1];
+    const runningTool = tools.find((t) => t.status === "running");
     return `
       <div class="stage-stepper" aria-label="Execution Stages">
         ${stages
           .map((st) => {
-            const isCurrent = activeTool ? st.match(activeTool.tool) : st.key === "Planning";
+            const isCurrent = runningTool
+              ? st.match(runningTool.tool)
+              : tools.length === 0 && st.key === "Planning";
             const isDone = !isCurrent && [...seen].some((t) => st.match(t));
             return `<span class="stage-chip ${isCurrent ? "current" : isDone ? "done" : ""}">${escapeHtml(st.key)}</span>`;
           })

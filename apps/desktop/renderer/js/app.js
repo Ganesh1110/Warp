@@ -1011,6 +1011,10 @@
     CA.renderTerminal({
       retryCommand: async (cmd) => {
         if (!cmd || !state.activeProject) return;
+        const mayHaveSideEffects = /\b(rm|mv|del|drop|reset|clean|push|deploy|install|npm\s+i|git\s+push|git\s+reset)\b/i.test(cmd);
+        if (mayHaveSideEffects && !global.confirm(`Re-run "${cmd}" in ${state.activeProject.name}? This will start a new process.`)) {
+          return;
+        }
         try {
           const proc = await rpc.call("terminal.exec", { projectId: state.activeProject.id, command: cmd });
           if (proc?.processId) {

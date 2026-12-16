@@ -183,8 +183,8 @@
               <button type="button" class="segmented-btn ${mode === "split" ? "active" : ""}" data-diff-mode="split">Split</button>
             </div>
             <button type="button" class="msg-action-btn" data-open-change-file="${escapeHtml(active.path)}">Open File</button>
-            <button type="button" class="msg-action-btn" data-accept-change="${escapeHtml(active.id)}">${active.reviewed ? "Accepted" : "Accept"}</button>
-            <button type="button" class="msg-action-btn" data-dismiss-change="${escapeHtml(active.id)}">Dismiss</button>
+            <button type="button" class="msg-action-btn" data-accept-change="${escapeHtml(active.id)}" title="Mark change as reviewed (keeps file on disk)">${active.reviewed ? "Reviewed ✓" : "Mark Reviewed"}</button>
+            <button type="button" class="msg-action-btn" data-dismiss-change="${escapeHtml(active.id)}" title="Hide from review list (does not revert file on disk)">Hide</button>
             <span class="status-badge ${active.reviewed ? "completed" : "pending"}">${active.reviewed ? "Reviewed" : "Unreviewed"}</span>
           </div>
         </div>
