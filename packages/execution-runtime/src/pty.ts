@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createRequire } from "node:module";
 
 export interface PtySpawnOptions {
@@ -39,10 +39,12 @@ export interface PtySpawner {
 
 export class ChildProcessSpawner implements PtySpawner {
   spawn(options: PtySpawnOptions): PtyHandle {
+    const isWin = process.platform === "win32";
     const child: ChildProcessWithoutNullStreams = spawn(options.command, options.args, {
       cwd: options.cwd,
       env: { ...process.env, ...options.env },
       shell: options.shell ?? false,
+      detached: !isWin,
     }) as ChildProcessWithoutNullStreams;
 
     let sequence = 0;
@@ -65,13 +67,38 @@ export class ChildProcessSpawner implements PtySpawner {
     });
     child.on("error", (err) => emit("system", `${err.message}\n`));
 
+    const killProcessTree = (signal: NodeJS.Signals = "SIGTERM"): void => {
+      if (!child.pid) return;
+      if (isWin) {
+        if (signal === "SIGKILL") {
+          execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], () => {});
+        } else {
+          try {
+            child.kill(signal);
+          } catch {
+            // Already exited
+          }
+        }
+        return;
+      }
+      try {
+        process.kill(-child.pid, signal);
+      } catch {
+        try {
+          child.kill(signal);
+        } catch {
+          // Already exited
+        }
+      }
+    };
+
     return {
       pid: child.pid,
       write(input: string) {
         child.stdin.write(input);
       },
       kill(signal?: NodeJS.Signals) {
-        child.kill(signal ?? "SIGTERM");
+        killProcessTree(signal ?? "SIGTERM");
       },
       onData(listener) {
         dataListeners.push(listener);
@@ -82,7 +109,7 @@ export class ChildProcessSpawner implements PtySpawner {
       dispose() {
         dataListeners.length = 0;
         exitListeners.length = 0;
-        if (!child.killed) child.kill("SIGTERM");
+        if (!child.killed) killProcessTree("SIGTERM");
       },
     };
   }

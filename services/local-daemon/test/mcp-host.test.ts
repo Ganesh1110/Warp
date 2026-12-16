@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { McpHost, McpHostRegistry } from "../src/mcp-host.ts";
+import { waitForProcessExit } from "./helpers/process-aliveness.ts";
 
 const tempDirs: string[] = [];
 const hosts: McpHost[] = [];
@@ -290,41 +290,8 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     expect(host.listServers()[0]?.approved).toBe(false);
     expect(host.listServers()[0]?.connected).toBe(false);
 
-    // Verify grandchild process was terminated (handle zombie state on Linux/POSIX)
-    const isProcessAlive = (pid: number): boolean => {
-      try {
-        process.kill(pid, 0);
-      } catch {
-        return false;
-      }
-      if (process.platform === "linux") {
-        try {
-          const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-          const rparen = stat.lastIndexOf(")");
-          const state = rparen !== -1 ? stat.slice(rparen + 2, rparen + 3) : "";
-          if (state === "Z") return false;
-        } catch {
-          return false;
-        }
-      } else if (process.platform === "darwin") {
-        try {
-          const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
-          if (!stat || stat.startsWith("Z")) return false;
-        } catch {
-          return false;
-        }
-      }
-      return true;
-    };
-
-    let alive = true;
-    for (let i = 0; i < 20; i++) {
-      if (!isProcessAlive(gcPid)) {
-        alive = false;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    expect(alive).toBe(false);
+    // Verify grandchild process was terminated (zombie-safe across Linux/macOS/Windows)
+    const exited = await waitForProcessExit(gcPid, 1500);
+    expect(exited).toBe(true);
   });
 });

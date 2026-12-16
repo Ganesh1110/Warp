@@ -38,7 +38,11 @@ interface InternalProcess {
   handle: PtyHandle;
   chunks: PtyOutput[];
   timer?: NodeJS.Timeout;
+  killTimer?: NodeJS.Timeout;
   truncated: boolean;
+  exited: boolean;
+  exitPromise: Promise<void>;
+  resolveExit: () => void;
 }
 
 export class ProcessManager {
@@ -71,7 +75,19 @@ export class ProcessManager {
     };
 
     const handle = this.spawner.spawn(input);
-    const internal: InternalProcess = { record, handle, chunks: [], truncated: false };
+    let resolveExit!: () => void;
+    const exitPromise = new Promise<void>((resolve) => {
+      resolveExit = resolve;
+    });
+    const internal: InternalProcess = {
+      record,
+      handle,
+      chunks: [],
+      truncated: false,
+      exited: false,
+      exitPromise,
+      resolveExit,
+    };
     this.processes.set(processId, internal);
 
     handle.onData((output) => {
@@ -91,6 +107,9 @@ export class ProcessManager {
       }
       record.finishedAt = Date.now();
       if (internal.timer) clearTimeout(internal.timer);
+      if (internal.killTimer) clearTimeout(internal.killTimer);
+      internal.exited = true;
+      internal.resolveExit();
     });
 
     if (context.timeoutMs > 0) {
@@ -141,6 +160,12 @@ export class ProcessManager {
       proc.record.finishedAt = Date.now();
       if (proc.timer) clearTimeout(proc.timer);
       proc.handle.kill("SIGTERM");
+      if (!proc.exited && !proc.killTimer) {
+        proc.killTimer = setTimeout(() => {
+          if (!proc.exited) proc.handle.kill("SIGKILL");
+        }, 500);
+        proc.killTimer.unref?.();
+      }
     }
     return proc.record;
   }
@@ -149,7 +174,11 @@ export class ProcessManager {
     return [...this.processes.values()].map((p) => p.record);
   }
 
-  stopAll(): void {
+  async stopAll(options: { graceMs?: number; timeoutMs?: number } = {}): Promise<void> {
+    const graceMs = options.graceMs ?? 400;
+    const timeoutMs = options.timeoutMs ?? 2000;
+    const active: InternalProcess[] = [];
+
     for (const proc of this.processes.values()) {
       if (proc.record.state === "running") {
         proc.record.state = "stopped";
@@ -158,6 +187,34 @@ export class ProcessManager {
         if (proc.timer) clearTimeout(proc.timer);
         proc.handle.kill("SIGTERM");
       }
+      if (!proc.exited) {
+        active.push(proc);
+      }
+    }
+
+    if (active.length === 0) return;
+
+    const allExited = Promise.all(active.map((p) => p.exitPromise)).then(() => true);
+    const graceDone = await Promise.race([
+      allExited,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), graceMs)),
+    ]);
+    if (graceDone) return;
+
+    for (const proc of active) {
+      if (!proc.exited) {
+        proc.handle.kill("SIGKILL");
+      }
+    }
+
+    const remainingMs = Math.max(50, timeoutMs - graceMs);
+    const forcedDone = await Promise.race([
+      allExited,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), remainingMs)),
+    ]);
+    if (!forcedDone) {
+      const stuck = active.filter((p) => !p.exited).map((p) => p.record.processId);
+      throw new Error(`Timed out waiting for processes to exit: ${stuck.join(", ")}`);
     }
   }
 

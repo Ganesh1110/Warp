@@ -76,6 +76,7 @@ export class SubagentManager {
   private readonly repoRoots = new Map<string, string>();
   private readonly runners = new Map<string, Promise<void>>();
   private readonly runtimes = new Map<string, ExecutionRuntime>();
+  private readonly killing = new Map<string, Promise<boolean>>();
 
   async launch(input: LaunchSubagentInput): Promise<SubagentRecord> {
     const id = randomUUID();
@@ -212,7 +213,11 @@ export class SubagentManager {
         summary: record.error,
       });
     } finally {
-      runtime?.processManager.stopAll();
+      try {
+        await runtime?.processManager.stopAll();
+      } catch {
+        // Process shutdown errors are surfaced by kill() directly
+      }
       this.runtimes.delete(record.id);
       this.runners.delete(record.id);
     }
@@ -235,22 +240,53 @@ export class SubagentManager {
     return rest;
   }
 
-  async kill(subagentId: string): Promise<boolean> {
+  async kill(subagentId: string, options: { shutdownTimeoutMs?: number } = {}): Promise<boolean> {
+    const existing = this.killing.get(subagentId);
+    if (existing) return existing;
+
     const s = this.subagents.get(subagentId);
     if (!s) return false;
-    s.abort.abort();
-    s.status = "killed";
-    s.finishedAt = Date.now();
-    this.runtimes.get(subagentId)?.processManager.stopAll();
-    const runner = this.runners.get(subagentId);
-    if (runner) {
-      await Promise.race([runner, new Promise((resolve) => setTimeout(resolve, 2000))]);
+
+    const task = (async (): Promise<boolean> => {
+      s.abort.abort();
+      s.status = "killed";
+      s.finishedAt = s.finishedAt ?? Date.now();
+
+      const timeoutMs = options.shutdownTimeoutMs ?? 3000;
+      const rt = this.runtimes.get(subagentId);
+      if (rt) {
+        await rt.processManager.stopAll({ timeoutMs });
+      }
+
+      const runner = this.runners.get(subagentId);
+      if (runner) {
+        let timer: NodeJS.Timeout | undefined;
+        const completed = await Promise.race([
+          runner.then(() => true),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), timeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+        if (timer) clearTimeout(timer);
+        if (!completed) {
+          throw new Error(`Subagent ${subagentId} runner did not finish within ${timeoutMs}ms`);
+        }
+      }
+
+      const repoRoot = this.repoRoots.get(subagentId);
+      if (repoRoot && s.workspaceMode === "branch") {
+        await removeGitWorktree(repoRoot, s.workspacePath, s.branchName);
+        this.repoRoots.delete(subagentId);
+      }
+      return true;
+    })();
+
+    this.killing.set(subagentId, task);
+    try {
+      return await task;
+    } finally {
+      this.killing.delete(subagentId);
     }
-    const repoRoot = this.repoRoots.get(subagentId);
-    if (repoRoot && s.workspaceMode === "branch") {
-      await removeGitWorktree(repoRoot, s.workspacePath, s.branchName);
-      this.repoRoots.delete(subagentId);
-    }
-    return true;
   }
 }
