@@ -309,6 +309,18 @@
   // ── Model Selector Population ─────────────────────────────────────────────
   function renderModelSelect() {
     const select = $("composerModelSelect");
+    const formatOptLabel = (pid, mid, baseLabel) => {
+      const rep = state.compatReports?.[`${pid}::${mid}`];
+      if (!rep) return baseLabel;
+      const tag =
+        rep.level === "agent_compatible"
+          ? "Lab: Ready"
+          : rep.level === "incompatible"
+            ? "Lab: Incompatible"
+            : `Lab: ${rep.score}%`;
+      return `${baseLabel} [${tag}]`;
+    };
+
     const options = [];
     for (const p of state.providers) {
       const models = state.modelsByProvider[p.id] || [];
@@ -316,13 +328,13 @@
         for (const m of models) {
           options.push({
             value: `${p.id}::${m.id}`,
-            label: `${m.label || m.id} (${p.label || p.id})`,
+            label: formatOptLabel(p.id, m.id, `${m.label || m.id} (${p.label || p.id})`),
           });
         }
       } else if (p.model) {
         options.push({
           value: `${p.id}::${p.model}`,
-          label: `${p.model} (${p.label || p.id})`,
+          label: formatOptLabel(p.id, p.model, `${p.model} (${p.label || p.id})`),
         });
       }
     }
@@ -1242,7 +1254,19 @@
         </span>
       `);
     }
+    const activeCompat = state.activeProviderId && state.activeModelId ? state.compatReports?.[`${state.activeProviderId}::${state.activeModelId}`] : null;
+    if (activeCompat && (activeCompat.level === "incompatible" || (state.agentMode === "build" && activeCompat.level !== "agent_compatible"))) {
+      chips.push(`
+        <button type="button" class="context-chip" data-open-lab-warn="1" style="border-color:rgba(245,158,11,0.45); color:var(--status-warning); cursor:pointer;" title="Click to inspect Compatibility Lab report">
+          <span>⚠ ${escapeHtml(activeCompat.verdict || activeCompat.level)} (${activeCompat.score}%)</span>
+        </button>
+      `);
+    }
     row.innerHTML = chips.join("");
+    row.querySelector("[data-open-lab-warn]")?.addEventListener("click", () => {
+      state.selectedCompatKey = `${state.activeProviderId}::${state.activeModelId}`;
+      setViewMode("models");
+    });
     row.querySelectorAll("[data-remove-attach]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.attachedFiles = state.attachedFiles.filter((p) => p !== btn.dataset.removeAttach);
@@ -1922,12 +1946,25 @@
     });
     renderChatStream();
 
+    const fallbacks = Object.values(state.compatReports || {})
+      .filter(
+        (r) =>
+          r &&
+          r.level === "agent_compatible" &&
+          state.providerHealth?.[r.providerId]?.ok &&
+          !(r.providerId === state.activeProviderId && r.model === state.activeModelId),
+      )
+      .sort((a, b) => (b.score || 0) - (a.score || 0))
+      .slice(0, 2)
+      .map((r) => ({ providerId: r.providerId, model: r.model }));
+
     try {
       const res = await rpc.call("agent.start", {
         sessionId: state.activeSessionId || undefined,
         workspaceId: state.activeWorkspaceId,
         providerId: state.activeProviderId,
         model: state.activeModelId,
+        fallbacks: fallbacks.length > 0 ? fallbacks : undefined,
         message,
         images: imagesPayload.length > 0 ? imagesPayload : undefined,
         documents: docsPayload.length > 0 ? docsPayload : undefined,
@@ -2985,6 +3022,8 @@
           const report = await rpc.call("compat.run", { providerId, model });
           state.compatReports[key] = report;
           state.selectedCompatKey = key;
+          renderModelSelect();
+          renderComposerContext();
           toast(`Lab: ${model} scored ${report.score}% (${getCompatVerdict(report).label})`, "ok");
         } catch (err) {
           toast(`Lab failed: ${err.message}`, "error");
@@ -3191,6 +3230,8 @@
       } finally {
         state.compatRunningKey = null;
         state.compatBatchRunning = false;
+        renderModelSelect();
+        renderComposerContext();
         renderModelIntelligence();
       }
     });

@@ -38,11 +38,20 @@ export interface AgentDeps {
   subagents?: SubagentManager;
 }
 
+export interface ModelTarget {
+  providerId: string;
+  model: string;
+}
+
 export interface StartAgentInput {
   sessionId?: string;
   workspaceId: string;
   providerId: string;
   model: string;
+  fallbacks?: ModelTarget[];
+  turnTimeoutMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
   message: string;
   images?: ImageAttachment[];
   documents?: DocumentAttachment[];
@@ -62,6 +71,10 @@ interface SessionState {
   workspace: Workspace;
   providerId: string;
   model: string;
+  fallbacks: ModelTarget[];
+  turnTimeoutMs: number;
+  maxRetries: number;
+  retryDelayMs: number;
   mode: AgentMode;
   policyMode: ExecutionPolicyMode;
   customizations: CustomizationBundle;
@@ -374,6 +387,11 @@ export class AgentLoop {
     const { contextText, retrievedSources } = this.buildProjectContext(workspace, input.message);
     const fullContext = [mcpIndex, contextText].filter(Boolean).join("\n\n");
 
+    const fallbacks = this.resolveFallbacks(input);
+    const turnTimeoutMs = typeof input.turnTimeoutMs === "number" && input.turnTimeoutMs > 0 ? input.turnTimeoutMs : 120_000;
+    const maxRetries = typeof input.maxRetries === "number" && input.maxRetries >= 0 ? input.maxRetries : 2;
+    const retryDelayMs = typeof input.retryDelayMs === "number" && input.retryDelayMs >= 0 ? input.retryDelayMs : 300;
+
     let sessionId = input.sessionId;
     let session = sessionId ? this.sessions.get(sessionId) : undefined;
     if (sessionId && !session) {
@@ -390,6 +408,10 @@ export class AgentLoop {
         workspace,
         providerId: input.providerId,
         model: input.model,
+        fallbacks,
+        turnTimeoutMs,
+        maxRetries,
+        retryDelayMs,
         mode,
         policyMode,
         customizations,
@@ -410,6 +432,10 @@ export class AgentLoop {
         workspace,
         providerId: input.providerId,
         model: input.model,
+        fallbacks,
+        turnTimeoutMs,
+        maxRetries,
+        retryDelayMs,
         mode,
         policyMode,
         customizations,
@@ -417,6 +443,12 @@ export class AgentLoop {
       });
     }
 
+    session.providerId = input.providerId;
+    session.model = input.model;
+    session.fallbacks = fallbacks;
+    session.turnTimeoutMs = turnTimeoutMs;
+    session.maxRetries = maxRetries;
+    session.retryDelayMs = retryDelayMs;
     session.mode = mode;
     session.policyMode = policyMode;
     session.customizations = customizations;
@@ -437,6 +469,7 @@ export class AgentLoop {
     this.deps.db.appendMessage({ sessionId: session.id, role: "user", content: finalPrompt });
 
     this.deps.emit({ event: "agent.started", sessionId: session.id });
+    this.emitCompatibilityNotice(session.id, input.providerId, input.model, mode, fallbacks);
     if (retrievedSources.length > 0) {
       this.deps.emit({
         event: "agent.thought",
@@ -446,6 +479,58 @@ export class AgentLoop {
     }
     void this.run(session, typeof input.maxSteps === "number" && input.maxSteps > 0 ? input.maxSteps : undefined);
     return session.id;
+  }
+
+  private resolveFallbacks(input: StartAgentInput): ModelTarget[] {
+    if (Array.isArray(input.fallbacks) && input.fallbacks.length > 0) {
+      return input.fallbacks.filter(
+        (fb) => fb && fb.providerId && fb.model && !(fb.providerId === input.providerId && fb.model === input.model),
+      );
+    }
+    const runs = this.deps.db.listLatestCompatibilityRuns?.() as
+      | { providerId?: string; model?: string; level?: string; score?: number }[]
+      | undefined;
+    if (!Array.isArray(runs) || runs.length === 0) return [];
+    return runs
+      .filter(
+        (r): r is { providerId: string; model: string; level: string; score?: number } =>
+          Boolean(
+            r &&
+              typeof r.providerId === "string" &&
+              typeof r.model === "string" &&
+              r.level === "agent_compatible" &&
+              !(r.providerId === input.providerId && r.model === input.model) &&
+              this.deps.getProvider(r.providerId),
+          ),
+      )
+      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+      .slice(0, 2)
+      .map((r) => ({ providerId: r.providerId, model: r.model }));
+  }
+
+  private emitCompatibilityNotice(
+    sessionId: string,
+    providerId: string,
+    model: string,
+    mode: AgentMode,
+    fallbacks: ModelTarget[],
+  ): void {
+    const runs = this.deps.db.listLatestCompatibilityRuns?.(providerId) as
+      | { providerId?: string; model?: string; level?: string; score?: number; verdict?: string }[]
+      | undefined;
+    const match = Array.isArray(runs) ? runs.find((r) => r.providerId === providerId && r.model === model) : undefined;
+    if (!match) return;
+    if (match.level === "incompatible" || (mode === "build" && match.level && match.level !== "agent_compatible")) {
+      const fbNote =
+        fallbacks.length > 0
+          ? ` Armed ${fallbacks.length} compatible fallback(s): ${fallbacks.map((f) => `${f.providerId}/${f.model}`).join(", ")}.`
+          : "";
+      this.deps.emit({
+        event: "agent.thought",
+        sessionId,
+        text: `[compat] ${model} is rated "${match.verdict ?? match.level}" (${match.score ?? 0}%) in Compatibility Lab; autonomous coding in ${mode} mode may be unreliable.${fbNote}`,
+      });
+    }
   }
 
   private buildProjectContext(workspace: Workspace, query: string): { contextText: string; retrievedSources: string[] } {
@@ -526,7 +611,7 @@ export class AgentLoop {
         if (!provider) throw new Error(`Provider not registered: ${session.providerId}`);
 
         await this.maybeCompactSession(provider, session);
-        const response = await this.streamModelTurn(provider, session);
+        const response = await this.executeModelTurnWithReliability(provider, session);
         session.checkpointCreated = false;
 
         if (!response.toolCalls.length) {
@@ -648,6 +733,91 @@ export class AgentLoop {
     return false;
   }
 
+  private isRetryableModelError(error: unknown): boolean {
+    if (!error) return false;
+    const msg = error instanceof Error ? `${error.name} ${error.message}` : String(error);
+    if (/HTTP\s*(400|401|403|404|422)\b/i.test(msg)) return false;
+    return /HTTP\s*(408|429|500|502|503|504)\b|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|fetch failed|network|timeout|rate limit|overloaded|temporarily/i.test(
+      msg,
+    );
+  }
+
+  private async invokeTurnWithRetries(
+    provider: ModelProvider,
+    session: SessionState,
+  ): Promise<{ content: string; toolCalls: ModelToolCall[] }> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= session.maxRetries; attempt += 1) {
+      if (session.abort.signal.aborted || session.status === "cancelled") {
+        throw new Error("Task cancelled");
+      }
+      try {
+        return await this.streamModelTurn(provider, session);
+      } catch (err) {
+        lastError = err;
+        const partialEmitted = Boolean((err as { partialEmitted?: boolean })?.partialEmitted);
+        if (partialEmitted || session.abort.signal.aborted || (session.status as SessionState["status"]) === "cancelled") {
+          throw err;
+        }
+        if (attempt < session.maxRetries && this.isRetryableModelError(err)) {
+          const delayMs = session.retryDelayMs * 2 ** attempt;
+          const reason = err instanceof Error ? err.message : String(err);
+          this.deps.emit({
+            event: "agent.thought",
+            sessionId: session.id,
+            text: `[retry] Model call failed (${reason}); retrying attempt ${attempt + 1}/${session.maxRetries} in ${delayMs}ms...`,
+          });
+          if (delayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+          }
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastError;
+  }
+
+  private async executeModelTurnWithReliability(
+    primaryProvider: ModelProvider,
+    session: SessionState,
+  ): Promise<{ content: string; toolCalls: ModelToolCall[] }> {
+    try {
+      return await this.invokeTurnWithRetries(primaryProvider, session);
+    } catch (primaryErr) {
+      const partialEmitted = Boolean((primaryErr as { partialEmitted?: boolean })?.partialEmitted);
+      if (partialEmitted || session.abort.signal.aborted || session.status === "cancelled") {
+        throw primaryErr;
+      }
+
+      const failedTarget = `${session.providerId}/${session.model}`;
+      for (const fb of session.fallbacks) {
+        if (fb.providerId === session.providerId && fb.model === session.model) continue;
+        const fbProvider = this.deps.getProvider(fb.providerId);
+        if (!fbProvider) continue;
+
+        const reason = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+        this.deps.emit({
+          event: "agent.thought",
+          sessionId: session.id,
+          text: `[fallback] Switching from ${failedTarget} to ${fb.providerId}/${fb.model} (${reason})`,
+        });
+        session.providerId = fb.providerId;
+        session.model = fb.model;
+        try {
+          return await this.invokeTurnWithRetries(fbProvider, session);
+        } catch (fbErr) {
+          const fbPartial = Boolean((fbErr as { partialEmitted?: boolean })?.partialEmitted);
+          if (fbPartial || session.abort.signal.aborted || (session.status as SessionState["status"]) === "cancelled") {
+            throw fbErr;
+          }
+          primaryErr = fbErr;
+        }
+      }
+      throw primaryErr;
+    }
+  }
+
   private async streamModelTurn(
     provider: ModelProvider,
     session: SessionState,
@@ -655,9 +825,14 @@ export class AgentLoop {
     let content = "";
     const toolCalls: ModelToolCall[] = [];
     let emitted = false;
+    let timedOut = false;
     const turnAbort = new AbortController();
     const onParentAbort = () => turnAbort.abort();
     session.abort.signal.addEventListener("abort", onParentAbort, { once: true });
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      turnAbort.abort();
+    }, session.turnTimeoutMs);
 
     try {
       for await (const chunk of provider.stream(session.messages, {
@@ -682,32 +857,66 @@ export class AgentLoop {
       }
       return { content, toolCalls };
     } catch (err) {
+      if (timedOut) {
+        const timeoutErr = new Error(`Model turn timed out after ${session.turnTimeoutMs}ms`) as Error & {
+          partialEmitted?: boolean;
+        };
+        timeoutErr.partialEmitted = emitted;
+        throw timeoutErr;
+      }
       if (turnAbort.signal.aborted && !session.abort.signal.aborted) {
         return { content, toolCalls };
       }
-      if (emitted || session.abort.signal.aborted) throw err;
-      const fallback = await provider.chat(session.messages, {
-        model: session.model,
-        tools: toolsForMode(session.mode),
-        maxOutputTokens: 4096,
-        signal: session.abort.signal,
-      });
-      if (fallback.content.trim().length) {
-        this.deps.emit({ event: "agent.output.delta", sessionId: session.id, text: fallback.content });
+      if (emitted || session.abort.signal.aborted) {
+        if (err && typeof err === "object") (err as { partialEmitted?: boolean }).partialEmitted = emitted;
+        throw err;
       }
-      return { content: fallback.content, toolCalls: fallback.toolCalls };
+      try {
+        const fallback = await provider.chat(session.messages, {
+          model: session.model,
+          tools: toolsForMode(session.mode),
+          maxOutputTokens: 4096,
+          signal: turnAbort.signal,
+        });
+        if (fallback.content.trim().length) {
+          this.deps.emit({ event: "agent.output.delta", sessionId: session.id, text: fallback.content });
+        }
+        return { content: fallback.content, toolCalls: fallback.toolCalls };
+      } catch (chatErr) {
+        if (timedOut) {
+          throw new Error(`Model turn timed out after ${session.turnTimeoutMs}ms`);
+        }
+        throw chatErr;
+      }
     } finally {
+      clearTimeout(timeoutTimer);
       session.abort.signal.removeEventListener("abort", onParentAbort);
     }
   }
 
   private async executeTool(session: SessionState, call: { id: string; name: string; arguments: string }) {
     let args: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(call.arguments || "{}");
-      if (parsed && typeof parsed === "object") args = parsed as Record<string, unknown>;
-    } catch {
-      args = {};
+    if (call.arguments && call.arguments.trim().length > 0) {
+      try {
+        const parsed = JSON.parse(call.arguments);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return {
+            callId: call.id,
+            tool: call.name as ToolName,
+            status: "failed" as const,
+            error: `Invalid arguments for ${call.name}: expected a JSON object.`,
+          };
+        }
+        args = parsed as Record<string, unknown>;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          callId: call.id,
+          tool: call.name as ToolName,
+          status: "failed" as const,
+          error: `Invalid JSON arguments for ${call.name}: ${msg}. Fix the JSON syntax and retry.`,
+        };
+      }
     }
 
     if (call.name === "delegate_task") {

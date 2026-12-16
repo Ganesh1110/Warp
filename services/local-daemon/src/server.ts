@@ -558,12 +558,27 @@ export class DaemonServer {
               ),
           )
           .slice(0, 5);
+        const rawFallbacks = Array.isArray(params.fallbacks) ? params.fallbacks : [];
+        const fallbacks = rawFallbacks
+          .filter(
+            (fb): fb is { providerId: string; model: string } =>
+              Boolean(
+                fb &&
+                  typeof fb === "object" &&
+                  typeof (fb as { providerId?: unknown }).providerId === "string" &&
+                  typeof (fb as { model?: unknown }).model === "string",
+              ),
+          )
+          .slice(0, 5);
         const sessionId = this.agents.start(
           {
             sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
             workspaceId,
             providerId: String(params.providerId),
             model: String(params.model),
+            fallbacks: fallbacks.length ? fallbacks : undefined,
+            turnTimeoutMs: typeof params.turnTimeoutMs === "number" ? params.turnTimeoutMs : undefined,
+            maxRetries: typeof params.maxRetries === "number" ? params.maxRetries : undefined,
             message: String(params.message),
             images: images.length ? images : undefined,
             documents: documents.length ? documents : undefined,
