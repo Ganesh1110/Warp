@@ -64,6 +64,8 @@
     // Model Intelligence
     compatReports: {}, // `${providerId}::${modelId}` -> report
     compatRunningKey: null,
+    selectedCompatKey: null,
+    compatBatchRunning: false,
 
     // Approvals
     pendingApprovals: [], // [{ sessionId, callId, reason, tool, arguments, receivedAt }]

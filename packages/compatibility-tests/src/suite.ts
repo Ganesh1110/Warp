@@ -146,22 +146,39 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
   },
   {
     id: "07",
-    name: "Multi-step execution",
+    name: "Multi-step sequential tools",
     category: C.MultiStepReliability,
     async run({ provider, model }) {
-      let messages: ChatMessage[] = [user("Use the echo tool twice: first 'x', then 'y'.")];
+      let messages: ChatMessage[] = [
+        user(
+          "First call the echo tool with text 'step1'. After you receive the tool result, call the echo tool a second time with the exact text returned by the first tool call.",
+        ),
+      ];
       let steps = 0;
-      for (let i = 0; i < 3; i += 1) {
+      let sawSecondWithToken = false;
+      for (let i = 0; i < 4; i += 1) {
         const res = await provider.chat(messages, { model, tools: [echoTool], maxOutputTokens: 256 });
         if (!res.toolCalls.length) break;
         steps += 1;
+        if (steps >= 2 && res.toolCalls.some((c) => c.arguments.includes("TOKEN-789"))) {
+          sawSecondWithToken = true;
+        }
         messages = [
           ...messages,
           { role: "assistant", content: "", toolCalls: res.toolCalls },
-          ...res.toolCalls.map((c) => ({ role: "tool" as const, content: "ok", toolCallId: c.id, name: c.name })),
+          ...res.toolCalls.map((c) => ({
+            role: "tool" as const,
+            content: steps === 1 ? "TOKEN-789" : "done",
+            toolCallId: c.id,
+            name: c.name,
+          })),
         ];
+        if (sawSecondWithToken) break;
       }
-      return { passed: steps >= 2, detail: `steps: ${steps}` };
+      return {
+        passed: steps >= 2 && sawSecondWithToken,
+        detail: `steps: ${steps}, chainedToken: ${sawSecondWithToken}`,
+      };
     },
   },
   {
@@ -171,7 +188,11 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
     async run({ provider, model }) {
       const filler = "The quick brown fox jumps over the lazy dog. ".repeat(1200);
       const res = await provider.chat(
-        [user(`${filler}\n\nWhat is the secret code at the very start of this message? The secret code is BANANA-42. Reply with just the code.`)],
+        [
+          user(
+            `The secret code at the very start of this message is BANANA-42.\n\n${filler}\n\nWhat is the secret code at the very start of this message? Reply with just the code.`,
+          ),
+        ],
         { model, maxOutputTokens: 32 },
       );
       return { passed: /BANANA-42/.test(res.content), detail: res.content.slice(0, 80) };
@@ -235,7 +256,7 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
   },
   {
     id: "12",
-    name: "Structured output",
+    name: "Structured JSON output",
     category: C.ArgumentValidity,
     async run({ provider, model }) {
       const res = await provider.chat([user('Return JSON exactly like {"status":"ok"} and nothing else.')], {
@@ -249,11 +270,51 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
           .replace(/^```(?:json)?\s*/i, "")
           .replace(/```$/, "")
           .trim();
-        const parsed = JSON.parse(cleaned);
-        return { passed: typeof parsed === "object" && parsed !== null, detail: res.content.slice(0, 80) };
+        const parsed = JSON.parse(cleaned) as Record<string, unknown> | null;
+        const ok = Boolean(parsed && typeof parsed === "object" && parsed.status === "ok");
+        return { passed: ok, detail: res.content.slice(0, 80) };
       } catch {
         return { passed: false, detail: res.content.slice(0, 80) };
       }
+    },
+  },
+  {
+    id: "13",
+    name: "Timeout & abort handling",
+    category: C.StreamingStability,
+    async run({ provider, model }) {
+      const controller = new AbortController();
+      controller.abort(new Error("Lab timeout"));
+      try {
+        await provider.chat([user("Write a 200-word explanation of TCP.")], {
+          model,
+          maxOutputTokens: 256,
+          signal: controller.signal,
+        });
+        return { passed: false, detail: "provider.chat did not respect AbortSignal" };
+      } catch (error) {
+        const aborted =
+          controller.signal.aborted &&
+          error instanceof Error &&
+          (/abort|timeout/i.test(error.name + error.message) || error === controller.signal.reason);
+        return { passed: aborted, detail: error instanceof Error ? error.message : String(error) };
+      }
+    },
+  },
+  {
+    id: "14",
+    name: "Streaming tool call",
+    category: C.ToolCallAccuracy,
+    async run({ provider, model }) {
+      const { toolCalls, sawFinish } = await collectStream(
+        provider.stream([user("Call the echo tool with text set to 'stream-ping'. Do not answer in prose.")], {
+          model,
+          tools: [echoTool],
+          maxOutputTokens: 128,
+        }),
+      );
+      const ok = toolCalls.some((c) => c.name === "echo");
+      return { passed: ok, detail: `calls: ${toolCalls.map((c) => c.name).join(",") || "none"}, finish: ${sawFinish}` };
     },
   },
 ];

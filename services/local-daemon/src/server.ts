@@ -518,6 +518,10 @@ export class DaemonServer {
         const provider = this.registry.require(String(params.providerId));
         return provider.listModels();
       }
+      case "compat.list": {
+        const providerId = typeof params.providerId === "string" ? params.providerId : undefined;
+        return this.db.listLatestCompatibilityRuns(providerId);
+      }
       case "compat.run": {
         const providerId = String(params.providerId);
         const model = String(params.model);

@@ -1585,6 +1585,15 @@
         }),
       );
 
+      const compatRuns = await rpc.call("compat.list").catch(() => []);
+      if (Array.isArray(compatRuns)) {
+        for (const r of compatRuns) {
+          if (r && r.providerId && r.model) {
+            state.compatReports[`${r.providerId}::${r.model}`] = r;
+          }
+        }
+      }
+
       renderModelSelect();
       renderChrome();
       renderSidebar();
@@ -2696,9 +2705,55 @@
     return ["ollama", "lmstudio", "llamacpp", "vllm"].includes(String(kind || "").toLowerCase());
   }
 
+  const LAB_CAPABILITY_DEFS = [
+    { key: "streaming", short: "Stream", label: "Streaming", testIds: ["02", "14"] },
+    { key: "toolCalling", short: "Tools", label: "Tool Calling", testIds: ["03", "04", "06"] },
+    { key: "sequentialTools", short: "Seq", label: "Sequential Tools", testIds: ["05", "07", "11"] },
+    { key: "structuredJson", short: "JSON", label: "Structured JSON", testIds: ["12"] },
+    { key: "longContext", short: "Context", label: "Long Context", testIds: ["08"] },
+    { key: "cancellationTimeout", short: "Cancel/TO", label: "Cancel & Timeout", testIds: ["10", "13"] },
+    { key: "errorRecoveryFallback", short: "Recovery", label: "Error Recovery", testIds: ["09"] },
+  ];
+
+  function getCompatCapabilities(compat) {
+    if (!compat) return null;
+    if (compat.capabilities) return compat.capabilities;
+    const byId = new Map((compat.outcomes || []).map((o) => [o.id, o]));
+    const derived = {};
+    for (const def of LAB_CAPABILITY_DEFS) {
+      const present = def.testIds.map((id) => byId.get(id)).filter(Boolean);
+      const passedCount = present.filter((o) => o.passed).length;
+      derived[def.key] = {
+        key: def.key,
+        label: def.label,
+        passed: present.length > 0 && passedCount === present.length,
+        passedCount,
+        totalCount: present.length,
+        testIds: def.testIds,
+      };
+    }
+    return derived;
+  }
+
+  function getCompatVerdict(compat) {
+    if (!compat) return { label: "Untested", badgeClass: "" };
+    if (compat.level === "agent_compatible") return { label: compat.verdict || "Autonomous Coding Ready", badgeClass: "completed" };
+    if (compat.level === "tool_compatible") return { label: compat.verdict || "Tool-Assisted Only", badgeClass: "running" };
+    if (compat.level === "coding_compatible" || compat.level === "chat_compatible") {
+      return { label: compat.verdict || "Chat / Basic Only", badgeClass: "" };
+    }
+    return { label: compat.verdict || "Not Suitable", badgeClass: "failed" };
+  }
+
   function renderModelIntelligence() {
     const body = $("modelsBody");
     if (!body) return;
+
+    const runAllBtn = $("modelsRunAllBtn");
+    if (runAllBtn) {
+      runAllBtn.disabled = Boolean(state.compatBatchRunning || state.compatRunningKey);
+      runAllBtn.textContent = state.compatBatchRunning ? "Running Lab…" : "Run Lab (Online)";
+    }
 
     const rows = [];
     for (const p of state.providers) {
@@ -2728,7 +2783,44 @@
       return;
     }
 
+    let testedCount = 0;
+    let autonomousCount = 0;
+    for (const { provider: p, model: m } of rows) {
+      const rep = state.compatReports[`${p.id}::${m.id}`];
+      if (rep) {
+        testedCount += 1;
+        if (rep.level === "agent_compatible") autonomousCount += 1;
+      }
+    }
+
+    const selectedReport = state.selectedCompatKey ? state.compatReports[state.selectedCompatKey] : null;
+    const selectedCaps = selectedReport ? getCompatCapabilities(selectedReport) : null;
+
     body.innerHTML = `
+      <div class="lab-summary-bar">
+        <div class="lab-summary-stats">
+          <div class="lab-stat">
+            <span class="lab-stat-val">${rows.length}</span>
+            <span class="lab-stat-lbl">Models</span>
+          </div>
+          <div class="lab-stat">
+            <span class="lab-stat-val" style="color:var(--status-success);">${autonomousCount}</span>
+            <span class="lab-stat-lbl">Autonomous Ready</span>
+          </div>
+          <div class="lab-stat">
+            <span class="lab-stat-val">${testedCount}</span>
+            <span class="lab-stat-lbl">Lab Tested</span>
+          </div>
+          <div class="lab-stat">
+            <span class="lab-stat-val">${rows.length - testedCount}</span>
+            <span class="lab-stat-lbl">Untested</span>
+          </div>
+        </div>
+        <div class="lab-summary-note">
+          Suitability is determined by live Compatibility Lab probes (streaming, tool calling, sequential tools, structured JSON, long context, cancellation/timeout, and error recovery), not model names.
+        </div>
+      </div>
+
       <div class="model-table-wrap">
         <table class="model-table">
           <thead>
@@ -2738,8 +2830,8 @@
               <th>Model</th>
               <th>Health</th>
               <th>Context</th>
-              <th>Tools</th>
-              <th>Compat</th>
+              <th>Autonomous Suitability</th>
+              <th>Lab Capabilities (7)</th>
               <th>Action</th>
             </tr>
           </thead>
@@ -2753,6 +2845,18 @@
                 const ctx = m.contextLength || p.contextLength;
                 const compat = state.compatReports[key];
                 const compatRunning = state.compatRunningKey === key;
+                const verdict = getCompatVerdict(compat);
+                const caps = getCompatCapabilities(compat);
+                const capPills = LAB_CAPABILITY_DEFS.map((def) => {
+                  const st = caps?.[def.key];
+                  if (!st || st.totalCount === 0) {
+                    return `<span class="lab-cap-pill" title="${escapeHtml(def.label)}: Untested">${escapeHtml(def.short)} —</span>`;
+                  }
+                  const cls = st.passed ? "pass" : "fail";
+                  const mark = st.passed ? "✓" : "✕";
+                  return `<span class="lab-cap-pill ${cls}" title="${escapeHtml(def.label)}: ${st.passedCount}/${st.totalCount} passed">${escapeHtml(def.short)} ${mark}</span>`;
+                }).join("");
+
                 return `
                   <tr class="${isActive ? "active-row" : ""}">
                     <td><strong>${escapeHtml(p.label || p.id)}</strong><div class="list-item-sub mono">${escapeHtml(p.kind)}</div></td>
@@ -2760,16 +2864,27 @@
                     <td class="mono">${escapeHtml(m.id)}</td>
                     <td><span class="status-badge ${ok ? "completed" : "failed"}">${ok ? "Online" : "Offline"}</span></td>
                     <td class="mono">${ctx ? `${ctx.toLocaleString()}` : "—"}</td>
-                    <td>${m.supportsTools === true ? "Yes" : m.supportsTools === false ? "No" : "—"}</td>
-                    <td class="mono">${compat ? `${compat.score}% (${escapeHtml(compat.level)})` : "—"}</td>
+                    <td>
+                      ${
+                        compat
+                          ? `<span class="status-badge ${verdict.badgeClass}">${escapeHtml(verdict.label)}</span> <span class="mono" style="font-size:11px; color:var(--text-muted);">${compat.score}%</span>`
+                          : `<span class="status-badge">Untested</span>`
+                      }
+                    </td>
+                    <td><div class="lab-cap-strip">${capPills}</div></td>
                     <td>
                       <div style="display:flex; gap:6px;">
                         <button type="button" class="${isActive ? "btn-secondary-sm" : "btn-primary-sm"}" data-use-model="${escapeHtml(key)}" style="height:24px; padding:0 8px; font-size:11px;">
                           ${isActive ? "Active" : "Use"}
                         </button>
-                        <button type="button" class="btn-secondary-sm" data-run-compat="${escapeHtml(key)}" ${compatRunning ? "disabled" : ""} style="height:24px; padding:0 8px; font-size:11px;">
-                          ${compatRunning ? "Testing…" : "Compat"}
+                        <button type="button" class="btn-secondary-sm" data-run-compat="${escapeHtml(key)}" ${compatRunning || state.compatBatchRunning ? "disabled" : ""} style="height:24px; padding:0 8px; font-size:11px;">
+                          ${compatRunning ? "Testing…" : "Run Lab"}
                         </button>
+                        ${
+                          compat
+                            ? `<button type="button" class="btn-secondary-sm" data-inspect-compat="${escapeHtml(key)}" style="height:24px; padding:0 8px; font-size:11px;">${state.selectedCompatKey === key ? "Hide" : "Details"}</button>`
+                            : ""
+                        }
                       </div>
                     </td>
                   </tr>
@@ -2779,6 +2894,70 @@
           </tbody>
         </table>
       </div>
+
+      ${
+        selectedReport
+          ? `
+        <div class="lab-detail-card">
+          <div class="lab-detail-head">
+            <div>
+              <strong>Compatibility Lab Report:</strong> <span class="mono">${escapeHtml(selectedReport.model)}</span>
+              <span class="pill-meta" style="margin-left:8px;">${escapeHtml(getCompatVerdict(selectedReport).label)} · ${selectedReport.score}%</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="mono" style="font-size:11px; color:var(--text-muted);">Evaluated ${selectedReport.evaluatedAt ? new Date(selectedReport.evaluatedAt).toLocaleString() : ""}</span>
+              <button type="button" class="btn-secondary-sm" id="closeLabDetailBtn" style="height:24px; padding:0 8px; font-size:11px;">Close</button>
+            </div>
+          </div>
+          <div class="lab-detail-grid">
+            ${LAB_CAPABILITY_DEFS.map((def) => {
+              const st = selectedCaps?.[def.key];
+              const ok = st?.passed;
+              const txt = !st || st.totalCount === 0 ? "Untested" : `${st.passedCount}/${st.totalCount} passed`;
+              return `
+                <div class="lab-detail-cap">
+                  <div class="lab-detail-cap-title">${escapeHtml(def.label)}</div>
+                  <div class="lab-detail-cap-status" style="color:${!st || st.totalCount === 0 ? "var(--text-muted)" : ok ? "var(--status-success)" : "var(--status-error)"};">
+                    ${ok ? "✓ " : st?.totalCount ? "✕ " : ""}${escapeHtml(txt)}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+          <div class="model-table-wrap" style="border:none; border-radius:0;">
+            <table class="model-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Test</th>
+                  <th>Category</th>
+                  <th>Status</th>
+                  <th>Duration</th>
+                  <th>Diagnostic Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(selectedReport.outcomes || [])
+                  .map(
+                    (o) => `
+                  <tr>
+                    <td class="mono">${escapeHtml(o.id)}</td>
+                    <td>${escapeHtml(o.name)}</td>
+                    <td class="mono" style="font-size:11px; color:var(--text-muted);">${escapeHtml(o.category)}</td>
+                    <td><span class="status-badge ${o.passed ? "completed" : "failed"}">${o.passed ? "Pass" : "Fail"}</span></td>
+                    <td class="mono">${typeof o.durationMs === "number" ? `${o.durationMs}ms` : "—"}</td>
+                    <td class="mono" style="font-size:11px; max-width:340px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(o.detail || "")}">${escapeHtml(o.detail || "—")}</td>
+                  </tr>
+                `,
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `
+          : ""
+      }
     `;
 
     body.querySelectorAll("[data-use-model]").forEach((btn) => {
@@ -2805,14 +2984,28 @@
         try {
           const report = await rpc.call("compat.run", { providerId, model });
           state.compatReports[key] = report;
-          toast(`Compat: ${model} scored ${report.score}% (${report.level})`, "ok");
+          state.selectedCompatKey = key;
+          toast(`Lab: ${model} scored ${report.score}% (${getCompatVerdict(report).label})`, "ok");
         } catch (err) {
-          toast(`Compat failed: ${err.message}`, "error");
+          toast(`Lab failed: ${err.message}`, "error");
         } finally {
           state.compatRunningKey = null;
           renderModelIntelligence();
         }
       });
+    });
+
+    body.querySelectorAll("[data-inspect-compat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.inspectCompat;
+        state.selectedCompatKey = state.selectedCompatKey === key ? null : key;
+        renderModelIntelligence();
+      });
+    });
+
+    $("closeLabDetailBtn")?.addEventListener("click", () => {
+      state.selectedCompatKey = null;
+      renderModelIntelligence();
     });
   }
 
@@ -2959,6 +3152,46 @@
         toast(`Saved provider: ${label}`, "ok");
       } catch (err) {
         toast(`Failed to save provider: ${err.message}`, "error");
+      }
+    });
+    $("modelsRunAllBtn")?.addEventListener("click", async () => {
+      if (state.compatBatchRunning || state.compatRunningKey) return;
+      const targets = [];
+      for (const p of state.providers) {
+        if (!state.providerHealth[p.id]?.ok) continue;
+        const models = state.modelsByProvider[p.id] || [];
+        if (models.length > 0) {
+          for (const m of models) targets.push({ providerId: p.id, model: m.id });
+        } else if (p.model) {
+          targets.push({ providerId: p.id, model: p.model });
+        }
+      }
+      if (targets.length === 0) {
+        toast("No online models available to test", "warn");
+        return;
+      }
+      state.compatBatchRunning = true;
+      renderModelIntelligence();
+      let passed = 0;
+      try {
+        for (const t of targets) {
+          const key = `${t.providerId}::${t.model}`;
+          state.compatRunningKey = key;
+          renderModelIntelligence();
+          try {
+            const report = await rpc.call("compat.run", { providerId: t.providerId, model: t.model });
+            state.compatReports[key] = report;
+            state.selectedCompatKey = key;
+            if (report.level === "agent_compatible") passed += 1;
+          } catch (err) {
+            toast(`Lab failed for ${t.model}: ${err.message}`, "error");
+          }
+        }
+        toast(`Lab completed ${targets.length} model(s): ${passed} autonomous ready`, "ok");
+      } finally {
+        state.compatRunningKey = null;
+        state.compatBatchRunning = false;
+        renderModelIntelligence();
       }
     });
     $("modelsRefreshBtn").addEventListener("click", async () => {

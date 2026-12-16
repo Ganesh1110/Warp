@@ -200,6 +200,37 @@ export class Database {
       .run(randomUUID(), input.providerId, input.model, input.score, input.level, input.report, this.now());
   }
 
+  listLatestCompatibilityRuns(providerId?: string): unknown[] {
+    const rows = (
+      providerId
+        ? this.db
+            .prepare(
+              `SELECT provider_id, model, report, evaluated_at FROM compatibility_runs
+               WHERE provider_id = ? ORDER BY evaluated_at DESC, rowid DESC`,
+            )
+            .all(providerId)
+        : this.db
+            .prepare(
+              `SELECT provider_id, model, report, evaluated_at FROM compatibility_runs
+               ORDER BY evaluated_at DESC, rowid DESC`,
+            )
+            .all()
+    ) as { provider_id: string; model: string; report: string; evaluated_at: number }[];
+    const seen = new Set<string>();
+    const latest: unknown[] = [];
+    for (const row of rows) {
+      const key = `${row.provider_id}::${row.model}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        latest.push(JSON.parse(row.report));
+      } catch {
+        // Ignore malformed legacy report rows.
+      }
+    }
+    return latest;
+  }
+
   // ── Projects & Config ───────────────────────────────────────────────────
   upsertProject(input: { id: string; name: string; rootPath: string; description?: string; instructions?: string; settingsJson?: string }): ProjectRecord {
     const ts = this.now();

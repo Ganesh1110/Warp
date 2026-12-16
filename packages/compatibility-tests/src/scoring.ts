@@ -27,17 +27,38 @@ export interface TestOutcome {
   durationMs?: number;
 }
 
+export type CompatibilityLevel = "incompatible" | "chat_compatible" | "coding_compatible" | "tool_compatible" | "agent_compatible";
+
+export type LabCapabilityKey =
+  | "streaming"
+  | "toolCalling"
+  | "sequentialTools"
+  | "structuredJson"
+  | "longContext"
+  | "cancellationTimeout"
+  | "errorRecoveryFallback";
+
+export interface LabCapabilityStatus {
+  key: LabCapabilityKey;
+  label: string;
+  passed: boolean;
+  passedCount: number;
+  totalCount: number;
+  testIds: string[];
+}
+
 export interface CompatibilityReport {
   providerId: string;
   model: string;
   outcomes: TestOutcome[];
   categoryScores: Record<CompatibilityCategory, number>;
+  capabilities: Record<LabCapabilityKey, LabCapabilityStatus>;
+  autonomousSuitable: boolean;
+  verdict: string;
   score: number;
   level: CompatibilityLevel;
   evaluatedAt: string;
 }
-
-export type CompatibilityLevel = "incompatible" | "chat_compatible" | "coding_compatible" | "tool_compatible" | "agent_compatible";
 
 export function categoryPassRate(outcomes: TestOutcome[], category: CompatibilityCategory): number {
   const relevant = outcomes.filter((o) => o.category === category);
@@ -83,6 +104,50 @@ function classify(outcomes: TestOutcome[], score: number): CompatibilityLevel {
   return "chat_compatible";
 }
 
+const LAB_CAPABILITY_SPEC: { key: LabCapabilityKey; label: string; testIds: string[] }[] = [
+  { key: "streaming", label: "Streaming", testIds: ["02", "14"] },
+  { key: "toolCalling", label: "Tool Calling", testIds: ["03", "04", "06"] },
+  { key: "sequentialTools", label: "Sequential Tools", testIds: ["05", "07", "11"] },
+  { key: "structuredJson", label: "Structured JSON", testIds: ["12"] },
+  { key: "longContext", label: "Long Context", testIds: ["08"] },
+  { key: "cancellationTimeout", label: "Cancel & Timeout", testIds: ["10", "13"] },
+  { key: "errorRecoveryFallback", label: "Error Recovery", testIds: ["09"] },
+];
+
+export function summarizeCapabilities(outcomes: TestOutcome[]): Record<LabCapabilityKey, LabCapabilityStatus> {
+  const byId = new Map(outcomes.map((o) => [o.id, o]));
+  const result = {} as Record<LabCapabilityKey, LabCapabilityStatus>;
+  for (const spec of LAB_CAPABILITY_SPEC) {
+    const present = spec.testIds.map((id) => byId.get(id)).filter((o): o is TestOutcome => Boolean(o));
+    const passedCount = present.filter((o) => o.passed).length;
+    const totalCount = present.length;
+    result[spec.key] = {
+      key: spec.key,
+      label: spec.label,
+      passed: totalCount > 0 && passedCount === totalCount,
+      passedCount,
+      totalCount,
+      testIds: spec.testIds,
+    };
+  }
+  return result;
+}
+
+export function verdictForLevel(level: CompatibilityLevel): string {
+  switch (level) {
+    case "agent_compatible":
+      return "Autonomous Coding Ready";
+    case "tool_compatible":
+      return "Tool-Assisted Only";
+    case "coding_compatible":
+      return "Basic Coding Only";
+    case "chat_compatible":
+      return "Chat Only";
+    default:
+      return "Not Suitable";
+  }
+}
+
 export function buildReport(providerId: string, model: string, outcomes: TestOutcome[]): CompatibilityReport {
   const { categoryScores, score, level } = scoreReport(outcomes);
   return {
@@ -90,6 +155,9 @@ export function buildReport(providerId: string, model: string, outcomes: TestOut
     model,
     outcomes,
     categoryScores,
+    capabilities: summarizeCapabilities(outcomes),
+    autonomousSuitable: level === "agent_compatible",
+    verdict: verdictForLevel(level),
     score,
     level,
     evaluatedAt: new Date().toISOString(),
