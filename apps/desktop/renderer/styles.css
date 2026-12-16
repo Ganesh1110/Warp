@@ -3398,3 +3398,48 @@ body.is-narrow .terminal-header {
   justify-content: space-between;
   gap: var(--sp-3);
 }
+
+/* ── Execution Stage Stepper ── */
+.thinking-indicator-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stage-stepper {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px var(--sp-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.stage-chip {
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-10);
+  font-weight: var(--fw-medium);
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.stage-chip.done {
+  color: var(--status-ok);
+  border-color: color-mix(in srgb, var(--status-ok) 35%, transparent);
+}
+
+.stage-chip.current {
+  color: var(--text-on-accent);
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+}
+
+.stage-current-label {
+  margin-left: auto;
+  font-size: var(--fs-11);
+  color: var(--text-secondary);
+}

@@ -183,6 +183,8 @@
               <button type="button" class="segmented-btn ${mode === "split" ? "active" : ""}" data-diff-mode="split">Split</button>
             </div>
             <button type="button" class="msg-action-btn" data-open-change-file="${escapeHtml(active.path)}">Open File</button>
+            <button type="button" class="msg-action-btn" data-accept-change="${escapeHtml(active.id)}">${active.reviewed ? "Accepted" : "Accept"}</button>
+            <button type="button" class="msg-action-btn" data-dismiss-change="${escapeHtml(active.id)}">Dismiss</button>
             <span class="status-badge ${active.reviewed ? "completed" : "pending"}">${active.reviewed ? "Reviewed" : "Unreviewed"}</span>
           </div>
         </div>
@@ -215,6 +217,24 @@
     body.querySelectorAll("[data-open-change-file]").forEach((btn) => {
       btn.addEventListener("click", () => {
         openProjectFileInEditor?.(btn.dataset.openChangeFile);
+      });
+    });
+
+    body.querySelectorAll("[data-accept-change]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const chg = state.codeChanges.find((c) => c.id === btn.dataset.acceptChange);
+        if (chg) {
+          chg.reviewed = true;
+          renderChangesReview(deps);
+        }
+      });
+    });
+
+    body.querySelectorAll("[data-dismiss-change]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.codeChanges = state.codeChanges.filter((c) => c.id !== btn.dataset.dismissChange);
+        if (state.activeChangeId === btn.dataset.dismissChange) state.activeChangeId = null;
+        renderChangesReview(deps);
       });
     });
   }

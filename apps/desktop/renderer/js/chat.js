@@ -80,6 +80,33 @@
     return "Executing";
   }
 
+  function renderStageStepperHtml(state, escapeHtml) {
+    if (state.taskStatus !== "running" && state.taskStatus !== "awaiting_approval") return "";
+    const tools = [...state.toolCalls.values()];
+    const activeStage = deriveExecutionStage(state);
+    const stages = [
+      { key: "Planning", match: (n) => state.agentMode === "plan" && tools.length === 0 },
+      { key: "Reading", match: (n) => ["read_file", "list_files", "search_code"].includes(n) },
+      { key: "Editing", match: (n) => ["write_file", "apply_patch"].includes(n) },
+      { key: "Executing", match: (n) => ["terminal_start", "run_build", "call_mcp_tool", "invoke_subagent"].includes(n) },
+      { key: "Verifying", match: (n) => ["run_tests", "git_status", "git_diff"].includes(n) },
+    ];
+    const seen = new Set(tools.map((t) => t.tool));
+    const activeTool = tools.find((t) => t.status === "running") || tools[tools.length - 1];
+    return `
+      <div class="stage-stepper" aria-label="Execution Stages">
+        ${stages
+          .map((st) => {
+            const isCurrent = activeTool ? st.match(activeTool.tool) : st.key === "Planning";
+            const isDone = !isCurrent && [...seen].some((t) => st.match(t));
+            return `<span class="stage-chip ${isCurrent ? "current" : isDone ? "done" : ""}">${escapeHtml(st.key)}</span>`;
+          })
+          .join("")}
+        <span class="stage-current-label">${escapeHtml(activeStage)}</span>
+      </div>
+    `;
+  }
+
   function renderExecutionPlanHtml() {
     const { state, escapeHtml, Icons } = CA;
     const steps = Array.isArray(state.agentSteps) ? state.agentSteps : [];
@@ -195,16 +222,20 @@
 
     const activeTool = [...state.toolCalls.values()].find((t) => t.status === "running");
     const stageLabel = deriveExecutionStage(state);
+    const stepperHtml = renderStageStepperHtml(state, escapeHtml);
     const thinkingHtml =
       state.taskStatus === "running"
         ? `
-          <div class="thinking-indicator">
-            <div class="thinking-indicator-left">
-              <span class="pulse-dots"><span></span><span></span><span></span></span>
-              <span class="badge">${escapeHtml(stageLabel)}</span>
-              <span>${activeTool ? `Running <code class="inline-code">${escapeHtml(activeTool.tool)}</code>…` : "Processing…"}</span>
+          <div class="thinking-indicator-wrap">
+            ${stepperHtml}
+            <div class="thinking-indicator">
+              <div class="thinking-indicator-left">
+                <span class="pulse-dots"><span></span><span></span><span></span></span>
+                <span class="badge">${escapeHtml(stageLabel)}</span>
+                <span>${activeTool ? `Running <code class="inline-code">${escapeHtml(activeTool.tool)}</code>…` : "Processing…"}</span>
+              </div>
+              <button type="button" class="btn-ghost thinking-stop-btn" data-inline-stop="1">Stop</button>
             </div>
-            <button type="button" class="btn-ghost thinking-stop-btn" data-inline-stop="1">Stop</button>
           </div>
         `
         : "";

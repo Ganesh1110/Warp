@@ -38,8 +38,9 @@
       .join("");
   }
 
-  function renderTerminal() {
+  function renderTerminal(deps = {}) {
     const { $, state, escapeHtml } = CA;
+    const { retryCommand } = deps;
     const tabsEl = $("terminalTabs");
     const outEl = $("terminalOutput");
     if (!tabsEl || !outEl) return;
@@ -65,6 +66,7 @@
           <div class="terminal-tab ${isActive ? "active" : ""}" data-term-id="${escapeHtml(s.processId)}" role="tab" tabindex="0" aria-selected="${isActive ? "true" : "false"}" title="${escapeHtml(s.command || s.processId)}">
             <span class="status-dot ${dotCls}"></span>
             <span class="mono truncate" style="max-width:120px;">${escapeHtml(label)}</span>
+            ${s.status !== "running" && s.command ? `<button type="button" class="term-tab-close" data-term-retry="${escapeHtml(s.processId)}" title="Retry command" aria-label="Retry command">↻</button>` : ""}
             ${s.status !== "running" ? `<button type="button" class="term-tab-close" data-term-close="${escapeHtml(s.processId)}" aria-label="Close terminal tab">×</button>` : ""}
           </div>
         `;
@@ -76,6 +78,14 @@
         if (e.target.closest("[data-term-close]")) return;
         state.activeTerminalId = tab.dataset.termId;
         renderTerminal();
+      });
+    });
+
+    tabsEl.querySelectorAll("[data-term-retry]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const stream = state.terminalStreams.get(btn.dataset.termRetry);
+        if (stream?.command) void retryCommand?.(stream.command);
       });
     });
 

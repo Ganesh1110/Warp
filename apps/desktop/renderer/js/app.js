@@ -1008,7 +1008,28 @@
 
   // ── Terminal Panel (delegated to js/terminal.js) ────────────────────────
   function renderTerminal() {
-    CA.renderTerminal();
+    CA.renderTerminal({
+      retryCommand: async (cmd) => {
+        if (!cmd || !state.activeProject) return;
+        try {
+          const proc = await rpc.call("terminal.exec", { projectId: state.activeProject.id, command: cmd });
+          if (proc?.processId) {
+            state.terminalStreams.set(proc.processId, {
+              processId: proc.processId,
+              command: cmd,
+              output: `$ ${cmd}\n`,
+              status: "running",
+              startedAt: Date.now(),
+            });
+            state.activeTerminalId = proc.processId;
+            renderTerminal();
+            renderChrome();
+          }
+        } catch (err) {
+          toast(`Retry failed: ${err.message}`, "error");
+        }
+      },
+    });
   }
 
   // ── Composer Prompt History (ArrowUp / ArrowDown) ─────────────────────────
@@ -1323,6 +1344,7 @@
           ts: Date.now(),
         });
         renderChatStream();
+        if (state.viewMode === "control") void renderControlCenter();
         break;
       }
 
@@ -2430,6 +2452,15 @@
 
           <div class="panel-card">
             <div class="panel-card-header">
+              <span>Subagents &amp; Isolated Worktrees</span>
+            </div>
+            <div class="panel-card-body" id="controlSubagentsBody">
+              <div class="list-item-sub">${state.connectionStatus === "connected" ? "Loading subagents…" : "Connect to daemon to inspect subagents."}</div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-card-header">
               <span>Plans, Thoughts &amp; Errors</span>
             </div>
             <div class="panel-card-body">
@@ -2463,6 +2494,56 @@
     body.querySelectorAll("[data-cc-reject]").forEach((b) =>
       b.addEventListener("click", () => resolveApproval(Number(b.dataset.ccReject), false)),
     );
+
+    const subBody = $("controlSubagentsBody");
+    if (subBody && state.connectionStatus === "connected") {
+      rpc
+        .call("subagents.list", state.activeSessionId ? { sessionId: state.activeSessionId } : {})
+        .then((subs) => {
+          const list = Array.isArray(subs) ? subs : [];
+          if (list.length === 0) {
+            subBody.innerHTML = `<div class="list-item-sub">No subagents spawned for this session.</div>`;
+            return;
+          }
+          subBody.innerHTML = list
+            .map(
+              (s) => `
+            <div class="info-card" style="padding:8px 10px;">
+              <div class="info-row">
+                <span class="v">${escapeHtml(s.role)} <span class="badge">${escapeHtml(s.workspaceMode)}</span></span>
+                <span class="status-badge ${escapeHtml(s.status)}">${escapeHtml(s.status)}</span>
+              </div>
+              <div class="list-item-sub mono truncate" title="${escapeHtml(s.workspacePath || "")}">${escapeHtml(s.branchName ? `${s.branchName} · ` : "")}${escapeHtml(s.workspacePath || "")}</div>
+              ${s.summary ? `<div style="font-size:11px; color:var(--text-secondary); margin-top:4px;">${escapeHtml(s.summary)}</div>` : ""}
+              ${
+                s.status === "running"
+                  ? `<div style="margin-top:6px;"><button type="button" class="btn-secondary-sm" data-kill-subagent="${escapeHtml(s.id)}" style="height:24px; padding:0 8px; font-size:11px;">Kill Subagent</button></div>`
+                  : ""
+              }
+            </div>
+          `,
+            )
+            .join("");
+
+          subBody.querySelectorAll("[data-kill-subagent]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const id = btn.dataset.killSubagent;
+              btn.disabled = true;
+              btn.textContent = "Stopping…";
+              try {
+                await rpc.call("subagents.kill", { subagentId: id });
+                toast("Subagent stopped and worktree cleaned up", "warn");
+                renderControlCenter();
+              } catch (err) {
+                toast(`Kill failed: ${err.message}`, "error");
+              }
+            });
+          });
+        })
+        .catch(() => {
+          subBody.innerHTML = `<div class="list-item-sub">Failed to load subagents.</div>`;
+        });
+    }
   }
 
   // ── 2. Code Changes Review ────────────────────────────────────────────────
