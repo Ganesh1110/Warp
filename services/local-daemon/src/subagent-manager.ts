@@ -74,6 +74,8 @@ async function removeGitWorktree(repoRoot: string, wtPath: string, branch?: stri
 export class SubagentManager {
   private readonly subagents = new Map<string, SubagentRecord>();
   private readonly repoRoots = new Map<string, string>();
+  private readonly runners = new Map<string, Promise<void>>();
+  private readonly runtimes = new Map<string, ExecutionRuntime>();
 
   async launch(input: LaunchSubagentInput): Promise<SubagentRecord> {
     const id = randomUUID();
@@ -111,6 +113,7 @@ export class SubagentManager {
     });
 
     const runner = this.runSubagent(record, input);
+    this.runners.set(id, runner);
     if (!input.async) {
       await runner;
     } else {
@@ -138,6 +141,7 @@ export class SubagentManager {
         workspaceId: subWorkspaceId,
         policy: subagentPolicy,
       });
+      this.runtimes.set(record.id, runtime);
 
       const messages: ChatMessage[] = [
         { role: "system", content: input.systemPrompt },
@@ -209,6 +213,8 @@ export class SubagentManager {
       });
     } finally {
       runtime?.processManager.stopAll();
+      this.runtimes.delete(record.id);
+      this.runners.delete(record.id);
     }
   }
 
@@ -235,6 +241,11 @@ export class SubagentManager {
     s.abort.abort();
     s.status = "killed";
     s.finishedAt = Date.now();
+    this.runtimes.get(subagentId)?.processManager.stopAll();
+    const runner = this.runners.get(subagentId);
+    if (runner) {
+      await Promise.race([runner, new Promise((resolve) => setTimeout(resolve, 2000))]);
+    }
     const repoRoot = this.repoRoots.get(subagentId);
     if (repoRoot && s.workspaceMode === "branch") {
       await removeGitWorktree(repoRoot, s.workspacePath, s.branchName);

@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -272,7 +273,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     let gcPid = 0;
     for (let i = 0; i < 20; i++) {
       try {
-        gcPid = Number(require("node:fs").readFileSync(pidFile, "utf8").trim());
+        gcPid = Number(readFileSync(pidFile, "utf8").trim());
         if (gcPid > 0) break;
       } catch {}
       await new Promise((r) => setTimeout(r, 25));
@@ -289,16 +290,40 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     expect(host.listServers()[0]?.approved).toBe(false);
     expect(host.listServers()[0]?.connected).toBe(false);
 
-    // Verify grandchild process was terminated (wait up to 1s for OS cleanup)
+    // Verify grandchild process was terminated (handle zombie state on Linux/POSIX)
+    const isProcessAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+      if (process.platform === "linux") {
+        try {
+          const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+          const rparen = stat.lastIndexOf(")");
+          const state = rparen !== -1 ? stat.slice(rparen + 2, rparen + 3) : "";
+          if (state === "Z") return false;
+        } catch {
+          return false;
+        }
+      } else if (process.platform === "darwin") {
+        try {
+          const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+          if (!stat || stat.startsWith("Z")) return false;
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    };
+
     let alive = true;
     for (let i = 0; i < 20; i++) {
-      try {
-        process.kill(gcPid, 0);
-        await new Promise((r) => setTimeout(r, 50));
-      } catch {
+      if (!isProcessAlive(gcPid)) {
         alive = false;
         break;
       }
+      await new Promise((r) => setTimeout(r, 50));
     }
     expect(alive).toBe(false);
   });

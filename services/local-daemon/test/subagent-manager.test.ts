@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEvent, ModelProvider } from "@code-agent/agent-contracts";
@@ -203,5 +203,113 @@ describe("SubagentManager worktree isolation", () => {
     const turboInherit = await runCase("inherit", "turbo");
     expect(turboInherit[0]).toContain('"status":"denied"');
     expect(turboInherit[1]).toContain('"status":"denied"');
+  });
+
+  it("awaits process cleanup and terminates running terminal processes when killing a subagent", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "agy-sub-kill-"));
+    tempDirs.push(repo);
+
+    execFileSync("git", ["init"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+    writeFileSync(join(repo, "README.md"), "hello\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repo });
+
+    const pidFile = join(repo, "subproc.pid");
+    const subScript = join(repo, "subproc.mjs");
+    writeFileSync(
+      subScript,
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid), "utf8");\nsetInterval(() => {}, 1000);\n`,
+      "utf8",
+    );
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "add subproc"], { cwd: repo });
+    let step = 0;
+    const provider: ModelProvider = {
+      config: { id: "fake", kind: "custom", label: "Fake", baseUrl: "http://fake", model: "fake-1" },
+      connect: async () => {},
+      listModels: async () => [],
+      getCapabilities: async () => ({ chat: true, streaming: false, tools: true, jsonMode: true, vision: false }),
+      healthCheck: async () => ({ ok: true }),
+      chat: async (_messages, opts) => {
+        step += 1;
+        if (step === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "term-1",
+                name: "terminal_start",
+                arguments: JSON.stringify({
+                  command: `${JSON.stringify(process.execPath)} ${JSON.stringify(subScript)}`,
+                }),
+              },
+            ],
+            finishReason: "tool_calls",
+          };
+        }
+        // Block on step 2 until aborted by kill()
+        await new Promise<void>((resolve) => {
+          opts?.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return { content: "Aborted.", toolCalls: [], finishReason: "stop" };
+      },
+      async *stream() {
+        throw new Error("unused");
+      },
+    };
+
+    const mgr = new SubagentManager();
+    const rec = await mgr.launch({
+      parentSessionId: "s-kill",
+      parentWorkspacePath: repo,
+      parentWorkspaceId: "w-kill",
+      parentPolicyMode: "turbo",
+      provider,
+      model: "fake-1",
+      role: "Runner",
+      task: "Start long process",
+      systemPrompt: "Subagent.",
+      tools: [],
+      workspaceMode: "branch",
+      async: true,
+      emit: () => {},
+    });
+
+    // Wait for the subagent's terminal process to write its PID
+    let childPid = 0;
+    for (let i = 0; i < 40; i++) {
+      try {
+        childPid = Number(readFileSync(pidFile, "utf8").trim());
+        if (childPid > 0) break;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(childPid).toBeGreaterThan(0);
+
+    const killed = await mgr.kill(rec.id);
+    expect(killed).toBe(true);
+    expect(existsSync(rec.workspacePath)).toBe(false);
+
+    // Verify the running terminal process was terminated
+    let alive = true;
+    for (let i = 0; i < 20; i++) {
+      try {
+        process.kill(childPid, 0);
+        if (process.platform === "darwin") {
+          const st = execFileSync("ps", ["-o", "stat=", "-p", String(childPid)], { encoding: "utf8" }).trim();
+          if (!st || st.startsWith("Z")) {
+            alive = false;
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    expect(alive).toBe(false);
   });
 });
