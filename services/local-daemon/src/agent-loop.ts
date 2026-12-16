@@ -756,7 +756,28 @@ export class AgentLoop {
       const serverName = typeof args.serverName === "string" ? args.serverName : "";
       const toolName = typeof args.toolName === "string" ? args.toolName : "";
       const mcpArgs = args.arguments && typeof args.arguments === "object" ? (args.arguments as Record<string, unknown>) : {};
+      if (session.mode === "plan") {
+        return { callId: call.id, tool: "call_mcp_tool", status: "denied" as const, error: "MCP tool calls are disabled in plan mode.", durationMs: 0 };
+      }
       this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "call_mcp_tool", arguments: args });
+      const approved = await this.requestApproval(session.id, {
+        callId: call.id,
+        tool: "call_mcp_tool",
+        permission: "process.exec",
+        reason: `Invoke MCP tool "${toolName}" on server "${serverName}"`,
+        command: `mcp:${serverName}/${toolName}`,
+      });
+      if (!approved) {
+        const deniedRes = {
+          callId: call.id,
+          tool: "call_mcp_tool",
+          status: "denied" as const,
+          error: `MCP tool "${toolName}" on server "${serverName}" was denied by user or policy`,
+          durationMs: Date.now() - started,
+        };
+        this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "call_mcp_tool", status: "denied", durationMs: deniedRes.durationMs, result: deniedRes });
+        return deniedRes;
+      }
       try {
         const output = await this.mcp.callTool(serverName, toolName, mcpArgs);
         const res = { callId: call.id, tool: "call_mcp_tool", status: "completed" as const, output, durationMs: Date.now() - started };
@@ -1080,12 +1101,6 @@ export class AgentLoop {
     }
     session.status = "awaiting_approval";
     this.deps.db.updateSessionStatus(sessionId, "awaiting_approval");
-    this.deps.emit({
-      event: "agent.awaiting_approval",
-      sessionId,
-      callId: ctx.callId,
-      reason: ctx.reason,
-    });
     return new Promise<boolean>((resolvePromise) => {
       const timer = setTimeout(() => {
         session.pendingApprovals.delete(ctx.callId);
@@ -1093,6 +1108,12 @@ export class AgentLoop {
         resolvePromise(false);
       }, APPROVAL_TIMEOUT_MS);
       session.pendingApprovals.set(ctx.callId, { resolve: resolvePromise, timer, prefix });
+      this.deps.emit({
+        event: "agent.awaiting_approval",
+        sessionId,
+        callId: ctx.callId,
+        reason: ctx.reason,
+      });
     });
   }
 

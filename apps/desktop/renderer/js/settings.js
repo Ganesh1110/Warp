@@ -54,8 +54,9 @@
         btn.textContent = "Checking…";
         try {
           const res = await rpc.call("provider.health", { providerId });
-          state.providerHealth[providerId] = res;
-          toast(`${providerId}: ${res.ok ? "Online" : res.error || "Offline"}`, res.ok ? "ok" : "warn");
+          const health = res && typeof res === "object" && providerId in res ? res[providerId] : res;
+          state.providerHealth[providerId] = health;
+          toast(`${providerId}: ${health?.ok ? "Online" : health?.error || "Offline"}`, health?.ok ? "ok" : "warn");
           renderChrome?.();
           renderRightPanel?.();
         } catch (err) {

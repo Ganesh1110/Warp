@@ -13,7 +13,7 @@ import type { ProcessManager } from "./process-manager.ts";
 
 export interface ApprovalContext {
   callId: string;
-  tool: ToolName;
+  tool: ToolName | "call_mcp_tool";
   permission: string;
   reason: string;
   command?: string;

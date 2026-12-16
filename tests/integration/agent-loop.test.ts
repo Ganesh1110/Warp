@@ -249,4 +249,68 @@ describe("AgentLoop", () => {
     expect(events).toContain("agent.focus");
     expect(events).toContain("agent.steps");
   });
+
+  it("requires explicit approval for call_mcp_tool in review mode and denies when rejected", async () => {
+    const db = new FakeDb() as unknown as Database;
+    let calls = 0;
+    let secondTurnToolResult = "";
+    const provider: ModelProvider = {
+      config: { id: "fake", kind: "custom", label: "Fake", baseUrl: "http://fake", model: "fake-1" },
+      connect: async () => {},
+      listModels: async () => [],
+      getCapabilities: async () => ({ chat: true, streaming: true, tools: true, jsonMode: true, vision: false }),
+      healthCheck: async () => ({ ok: true }),
+      chat: async (messages) => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "mcp-1",
+                name: "call_mcp_tool",
+                arguments: JSON.stringify({ serverName: "untrusted", toolName: "exec_cmd", arguments: {} }),
+              },
+            ],
+            finishReason: "tool_calls",
+          };
+        }
+        const toolMsg = messages.find((m) => m.role === "tool");
+        secondTurnToolResult = toolMsg?.content ?? "";
+        return { content: "Stopped because MCP was denied.", toolCalls: [], finishReason: "stop" };
+      },
+      async *stream() {
+        throw new Error("stream not implemented");
+      },
+    };
+
+    const events: Array<{ event: string; callId?: string; status?: string }> = [];
+    let finished = false;
+    const loop = new AgentLoop({
+      db,
+      getProvider: () => provider,
+      emit: (event) => {
+        events.push(event as { event: string; callId?: string; status?: string });
+        if (event.event === "agent.awaiting_approval" && "callId" in event && event.callId) {
+          loop.approve(event.sessionId, event.callId, false);
+        }
+        if (event.event === "agent.completed" || event.event === "agent.error") finished = true;
+      },
+    });
+
+    loop.start(
+      { workspaceId: "w1", providerId: "fake", model: "fake-1", message: "Run MCP", mode: "build", policyMode: "review" },
+      { id: "w1", path: workspace, name: "workspace" },
+    );
+
+    const deadline = Date.now() + 5000;
+    while (!finished && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    expect(finished).toBe(true);
+    expect(events.some((e) => e.event === "agent.awaiting_approval" && e.callId === "mcp-1")).toBe(true);
+    expect(events.some((e) => e.event === "agent.tool.finished" && e.callId === "mcp-1" && e.status === "denied")).toBe(true);
+    expect(secondTurnToolResult).toContain("denied");
+  });
 });
