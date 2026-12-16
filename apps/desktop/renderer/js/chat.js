@@ -63,6 +63,23 @@
     `;
   }
 
+  function deriveExecutionStage(state) {
+    if (state.taskStatus === "completed") return "Completed";
+    if (state.taskStatus === "awaiting_approval") return "Awaiting approval";
+    if (state.taskStatus !== "running") return "";
+    const tools = [...state.toolCalls.values()];
+    const active = tools.find((t) => t.status === "running") || tools[tools.length - 1];
+    if (!active) return state.agentMode === "plan" ? "Planning" : "Analyzing code";
+    const name = active.tool || "";
+    if (name === "read_file" || name === "list_files") return "Reading files";
+    if (name === "search_code" || name === "update_focus" || name === "update_steps") return "Analyzing code";
+    if (name === "write_file" || name === "apply_patch") return "Editing files";
+    if (name === "run_tests") return "Running tests";
+    if (name === "terminal_start" || name === "run_build" || name === "call_mcp_tool") return "Executing commands";
+    if (name === "git_status" || name === "git_diff") return "Reviewing results";
+    return "Executing";
+  }
+
   function renderExecutionPlanHtml() {
     const { state, escapeHtml, Icons } = CA;
     const steps = Array.isArray(state.agentSteps) ? state.agentSteps : [];
@@ -177,13 +194,15 @@
     }
 
     const activeTool = [...state.toolCalls.values()].find((t) => t.status === "running");
+    const stageLabel = deriveExecutionStage(state);
     const thinkingHtml =
       state.taskStatus === "running"
         ? `
           <div class="thinking-indicator">
             <div class="thinking-indicator-left">
               <span class="pulse-dots"><span></span><span></span><span></span></span>
-              <span>${activeTool ? `Running <code class="inline-code">${escapeHtml(activeTool.tool)}</code>…` : "Thinking…"}</span>
+              <span class="badge">${escapeHtml(stageLabel)}</span>
+              <span>${activeTool ? `Running <code class="inline-code">${escapeHtml(activeTool.tool)}</code>…` : "Processing…"}</span>
             </div>
             <button type="button" class="btn-ghost thinking-stop-btn" data-inline-stop="1">Stop</button>
           </div>

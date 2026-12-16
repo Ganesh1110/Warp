@@ -16,7 +16,7 @@
     rightCollapsed: CA.storage.get("rightCollapsed", false),
     terminalCollapsed: CA.storage.get("terminalCollapsed", true),
     sidebarSection: "chat", // chat | sessions | explorer | search | approvals
-    viewMode: "agent", // agent | editor | split
+    viewMode: "home", // home | agent | split | editor | projects | control | changes | knowledge | models | mcp | skills | history
 
     // Workspace & Projects
     projects: [],

@@ -102,7 +102,9 @@
     $("terminalPanel").classList.toggle("collapsed", state.terminalCollapsed);
     $("terminalResizeHandle").classList.toggle("hidden", state.terminalCollapsed);
     $("railTerminalBtn").classList.toggle("active", !state.terminalCollapsed);
+    $("navTerminalBtn")?.classList.toggle("active", !state.terminalCollapsed);
 
+    const homePane = $("homePane");
     const projectsPane = $("projectsPane");
     const agentPane = $("agentPane");
     const editorPane = $("editorPane");
@@ -110,7 +112,11 @@
     const changesPane = $("changesPane");
     const knowledgePane = $("knowledgePane");
     const modelsPane = $("modelsPane");
+    const mcpPane = $("mcpPane");
+    const skillsPane = $("skillsPane");
+    const historyPane = $("historyPane");
 
+    homePane?.classList.toggle("hidden", state.viewMode !== "home");
     projectsPane.classList.toggle("hidden", state.viewMode !== "projects");
     agentPane.classList.toggle("hidden", state.viewMode !== "agent" && state.viewMode !== "split");
     editorPane.classList.toggle("hidden", state.viewMode !== "editor" && state.viewMode !== "split");
@@ -118,6 +124,9 @@
     changesPane.classList.toggle("hidden", state.viewMode !== "changes");
     knowledgePane.classList.toggle("hidden", state.viewMode !== "knowledge");
     modelsPane.classList.toggle("hidden", state.viewMode !== "models");
+    mcpPane?.classList.toggle("hidden", state.viewMode !== "mcp");
+    skillsPane?.classList.toggle("hidden", state.viewMode !== "skills");
+    historyPane?.classList.toggle("hidden", state.viewMode !== "history");
 
     document.querySelectorAll("[data-view-mode]").forEach((btn) => {
       const active = btn.dataset.viewMode === state.viewMode;
@@ -257,6 +266,13 @@
     $("topbarConnLabel").textContent = connText;
     $("statusBarConnText").textContent = connText;
 
+    const execBadge = $("topbarExecBadge");
+    if (execBadge) {
+      const ts = state.taskStatus || "idle";
+      execBadge.textContent = ts.replace("_", " ");
+      execBadge.className = `status-badge ${ts}`;
+    }
+
     // Session & Task Status
     $("sessionTitleLabel").textContent = session ? session.title || "Session" : "New Session";
     $("sessionModeBadge").textContent = `${state.agentMode.toUpperCase()} · ${state.policyMode.toUpperCase()}`;
@@ -347,9 +363,6 @@
       titleEl.textContent = "Agent Chat";
       const recent = state.sessions.slice(0, 10);
       body.innerHTML = `
-        <button type="button" class="btn-primary-sm" id="sbNewChatBtn" style="width:100%; margin-bottom:10px;">
-          ${Icons.plus(14)} New Agent Chat
-        </button>
         <div class="section-label">Recent Workspaces</div>
         <div id="sbRecentWs">
           ${
@@ -393,7 +406,6 @@
           }
         </div>
       `;
-      $("sbNewChatBtn").addEventListener("click", startNewChat);
       body.querySelectorAll("[data-del-ws]").forEach((btn) => {
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -1550,9 +1562,13 @@
       renderRightPanel();
       renderComposerContext();
       renderSettingsProviders();
+      if (state.viewMode === "home") renderHome();
       if (state.viewMode === "projects") renderProjectsHome();
       if (state.viewMode === "knowledge") renderKnowledgeExplorer();
       if (state.viewMode === "models") renderModelIntelligence();
+      if (state.viewMode === "mcp") void CA.renderMcpScreen();
+      if (state.viewMode === "skills") CA.renderSkillsScreen({ openProjectFileInEditor });
+      if (state.viewMode === "history") CA.renderHistoryScreen({ loadSession, setViewMode });
       return true;
     } catch (err) {
       if (state.connectionStatus === "connected") {
@@ -2025,17 +2041,38 @@
     applyLayoutState();
   }
 
+  function renderHome() {
+    CA.renderHomeDashboard({
+      setViewMode,
+      pickAndOpenWorkspace,
+      startNewChat,
+      toggleTerminal,
+      openSettingsModal,
+      loadSession,
+      submitPrompt: async (text) => {
+        if ($("composerInput")) {
+          $("composerInput").value = text;
+          await sendTask();
+        }
+      },
+    });
+  }
+
   function setViewMode(mode) {
     state.viewMode = mode;
     drawerSidebarOpen = false;
     drawerRightOpen = false;
     applyLayoutState();
+    if (mode === "home") renderHome();
     if (mode === "projects") renderProjectsHome();
     if (mode === "editor" || mode === "split") renderEditor();
     if (mode === "control") renderControlCenter();
     if (mode === "changes") renderChangesReview();
     if (mode === "knowledge") renderKnowledgeExplorer();
     if (mode === "models") renderModelIntelligence();
+    if (mode === "mcp") void CA.renderMcpScreen();
+    if (mode === "skills") CA.renderSkillsScreen({ openProjectFileInEditor });
+    if (mode === "history") CA.renderHistoryScreen({ loadSession, setViewMode });
   }
 
   // ── 0. Projects Home ──────────────────────────────────────────────────────
@@ -2701,6 +2738,19 @@
     $("toggleRightBtn").addEventListener("click", toggleRightPanel);
     $("closeRightBtn").addEventListener("click", toggleRightPanel);
     $("railTerminalBtn").addEventListener("click", toggleTerminal);
+    $("navTerminalBtn")?.addEventListener("click", toggleTerminal);
+    $("sidebarNewAgentCta")?.addEventListener("click", () => {
+      startNewChat();
+      setViewMode("agent");
+      $("composerInput")?.focus();
+    });
+    $("sidebarSettingsBtn")?.addEventListener("click", () => openSettingsModal("connection"));
+    $("mcpRefreshBtn")?.addEventListener("click", () => void CA.renderMcpScreen());
+    $("skillsOpenKnowledgeBtn")?.addEventListener("click", () => setViewMode("knowledge"));
+    $("historyRefreshBtn")?.addEventListener("click", async () => {
+      await refreshSessions();
+      CA.renderHistoryScreen({ loadSession, setViewMode });
+    });
     $("terminalCloseBtn").addEventListener("click", toggleTerminal);
     $("statusTerminalItem").addEventListener("click", toggleTerminal);
 
@@ -3303,6 +3353,7 @@
     rpc.onStatus((status) => {
       state.connectionStatus = status;
       renderChrome();
+      if (state.viewMode === "home") renderHome();
       if (status === "connected") {
         syncInitialDaemonData();
       }
@@ -3322,10 +3373,18 @@
     applyTheme(state.theme);
     applyLayoutState();
     setupResizers();
+    document.querySelectorAll("[data-nav-ico]").forEach((el) => {
+      const key = el.dataset.navIco;
+      if (key && typeof Icons[key] === "function") {
+        el.innerHTML = Icons[key](14);
+      }
+    });
+
     bindEvents();
 
     renderChrome();
     renderSidebar();
+    renderHome();
     renderChatStream();
     renderEditor();
     renderTerminal();

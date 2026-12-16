@@ -28,13 +28,11 @@
 
         <div class="topbar-center">
           <div class="segmented" role="tablist" aria-label="Workspace View Mode">
-            <button type="button" class="segmented-btn" data-view-mode="projects" role="tab" aria-selected="false">Projects</button>
-            <button type="button" class="segmented-btn active" data-view-mode="agent" role="tab" aria-selected="true">Agent</button>
+            <button type="button" class="segmented-btn active" data-view-mode="home" role="tab" aria-selected="true">Home</button>
+            <button type="button" class="segmented-btn" data-view-mode="agent" role="tab" aria-selected="false">Agent</button>
             <button type="button" class="segmented-btn" data-view-mode="split" role="tab" aria-selected="false">Split</button>
             <button type="button" class="segmented-btn" data-view-mode="editor" role="tab" aria-selected="false">Editor</button>
-            <button type="button" class="segmented-btn" data-view-mode="control" role="tab" aria-selected="false">Control</button>
             <button type="button" class="segmented-btn" data-view-mode="changes" role="tab" aria-selected="false">Changes</button>
-            <button type="button" class="segmented-btn" data-view-mode="knowledge" role="tab" aria-selected="false">Knowledge</button>
             <button type="button" class="segmented-btn" data-view-mode="models" role="tab" aria-selected="false">Models</button>
           </div>
 
@@ -48,6 +46,8 @@
           <button type="button" class="pill-btn hidden" id="topbarUpdateBtn" title="Restart to install update">
             <span class="pill-primary" id="topbarUpdateLabel">Restart &amp; Update</span>
           </button>
+
+          <span class="badge tabular-nums" id="topbarExecBadge" title="Agent Execution Status">Idle</span>
 
           <button class="approval-pill hidden" id="topbarApprovalBtn" title="Review Pending Approval">
             <span id="topbarApprovalCount">1</span>
@@ -87,6 +87,22 @@
 
         <!-- Left Sidebar -->
         <aside class="sidebar" id="leftSidebar" aria-label="Navigation and Workspace">
+          <div class="sidebar-nav-section">
+            <button type="button" class="btn-primary-sm sidebar-new-agent-btn" id="sidebarNewAgentCta">
+              <span>+ New Agent Task</span>
+            </button>
+            <nav class="sidebar-nav" aria-label="Workspace Sections">
+              <button type="button" class="sidebar-nav-item active" data-view-mode="home"><span class="nav-ico" data-nav-ico="home"></span><span>Home</span></button>
+              <button type="button" class="sidebar-nav-item" data-view-mode="agent"><span class="nav-ico" data-nav-ico="sparkles"></span><span>AI Workspace</span></button>
+              <button type="button" class="sidebar-nav-item" data-view-mode="projects"><span class="nav-ico" data-nav-ico="folder"></span><span>Projects</span></button>
+              <button type="button" class="sidebar-nav-item" data-view-mode="control"><span class="nav-ico" data-nav-ico="cpu"></span><span>Agents</span></button>
+              <button type="button" class="sidebar-nav-item" id="navTerminalBtn"><span class="nav-ico" data-nav-ico="terminal"></span><span>Terminal</span></button>
+              <button type="button" class="sidebar-nav-item" data-view-mode="mcp"><span class="nav-ico" data-nav-ico="server"></span><span>MCP Servers</span></button>
+              <button type="button" class="sidebar-nav-item" data-view-mode="skills"><span class="nav-ico" data-nav-ico="book"></span><span>Skills &amp; Rules</span></button>
+              <button type="button" class="sidebar-nav-item" data-view-mode="history"><span class="nav-ico" data-nav-ico="history"></span><span>Execution History</span></button>
+            </nav>
+          </div>
+
           <div class="sidebar-header">
             <span class="sidebar-title" id="sidebarTitle">Agent Chat</span>
             <button type="button" class="icon-btn" id="sidebarNewChatBtn" title="New Chat"></button>
@@ -97,11 +113,12 @@
           <div class="sidebar-footer">
             <div class="info-row">
               <span class="k">Workspace</span>
-              <span class="v mono" id="sidebarWorkspacePath">Not open</span>
+              <span class="v mono truncate" id="sidebarWorkspacePath">Not open</span>
             </div>
-            <button type="button" class="btn-secondary-sm" id="openWorkspaceBtn">
-              Open Workspace Folder
-            </button>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn-secondary-sm" id="openWorkspaceBtn" style="flex:1;">Open Folder</button>
+              <button type="button" class="btn-secondary-sm" id="sidebarSettingsBtn" title="Settings">Settings</button>
+            </div>
           </div>
         </aside>
 
@@ -110,8 +127,13 @@
         <!-- Center Panel -->
         <main class="center-panel" id="centerPanel">
           <div class="center-main">
+            <!-- Home Dashboard Pane -->
+            <section class="feature-pane" id="homePane" aria-label="Home Dashboard">
+              <div class="feature-scroll" id="homeBody"></div>
+            </section>
+
             <!-- Agent Mode Pane -->
-            <section class="agent-pane" id="agentPane" aria-label="Agent Workspace">
+            <section class="agent-pane hidden" id="agentPane" aria-label="Agent Workspace">
               <div class="pane-subheader">
                 <div class="pane-subheader-left">
                   <span class="status-dot" id="sessionStatusDot"></span>
@@ -279,6 +301,48 @@
                 </div>
               </div>
               <div class="feature-scroll" id="modelsBody"></div>
+            </section>
+
+            <!-- MCP Servers Dedicated Screen -->
+            <section class="feature-pane hidden" id="mcpPane" aria-label="MCP Servers">
+              <div class="pane-subheader">
+                <div class="pane-subheader-left">
+                  <span style="font-weight: var(--fw-semibold);">MCP Servers</span>
+                  <span class="pill-meta" id="mcpCountMeta">0 servers</span>
+                </div>
+                <div class="pane-subheader-right">
+                  <button type="button" class="btn-secondary-sm" id="mcpRefreshBtn" style="height:24px; padding:0 10px; font-size:11px;">Refresh Servers</button>
+                </div>
+              </div>
+              <div class="feature-scroll" id="mcpBody"></div>
+            </section>
+
+            <!-- Skills & Rules Dedicated Screen -->
+            <section class="feature-pane hidden" id="skillsPane" aria-label="Skills and Rules">
+              <div class="pane-subheader">
+                <div class="pane-subheader-left">
+                  <span style="font-weight: var(--fw-semibold);">Skills &amp; Custom Rules</span>
+                  <span class="pill-meta" id="skillsCountMeta">0 items</span>
+                </div>
+                <div class="pane-subheader-right">
+                  <button type="button" class="btn-secondary-sm" id="skillsOpenKnowledgeBtn" style="height:24px; padding:0 10px; font-size:11px;">Knowledge Index</button>
+                </div>
+              </div>
+              <div class="feature-scroll" id="skillsBody"></div>
+            </section>
+
+            <!-- Execution History Dedicated Screen -->
+            <section class="feature-pane hidden" id="historyPane" aria-label="Execution History">
+              <div class="pane-subheader">
+                <div class="pane-subheader-left">
+                  <span style="font-weight: var(--fw-semibold);">Execution History</span>
+                  <span class="pill-meta" id="historyCountMeta">0 runs</span>
+                </div>
+                <div class="pane-subheader-right">
+                  <button type="button" class="btn-secondary-sm" id="historyRefreshBtn" style="height:24px; padding:0 10px; font-size:11px;">Refresh</button>
+                </div>
+              </div>
+              <div class="feature-scroll" id="historyBody"></div>
             </section>
           </div>
 
@@ -616,6 +680,8 @@
     <script defer src="js/command-palette.js"></script>
     <script defer src="js/changes.js"></script>
     <script defer src="js/settings.js"></script>
+    <script defer src="js/views.js"></script>
+    <script defer src="js/management.js"></script>
     <script defer src="js/app.js"></script>
   </body>
 </html>
