@@ -92,12 +92,15 @@
       body.querySelectorAll("[data-mcp-screen-approve]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const name = btn.dataset.mcpScreenApprove;
+          btn.disabled = true;
+          btn.textContent = "Approving…";
           try {
             await rpc.call("mcp.approve", { projectId: state.activeProject.id, serverName: name });
             toast(`Approved MCP server "${name}"`, "ok");
-            void renderMcpScreen();
           } catch (err) {
             toast(`Approve failed: ${err.message}`, "error");
+          } finally {
+            void renderMcpScreen();
           }
         });
       });
@@ -105,12 +108,15 @@
       body.querySelectorAll("[data-mcp-screen-revoke]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const name = btn.dataset.mcpScreenRevoke;
+          btn.disabled = true;
+          btn.textContent = "Revoking…";
           try {
             await rpc.call("mcp.revoke", { projectId: state.activeProject.id, serverName: name });
             toast(`Revoked & stopped MCP server "${name}"`, "warn");
-            void renderMcpScreen();
           } catch (err) {
             toast(`Revoke failed: ${err.message}`, "error");
+          } finally {
+            void renderMcpScreen();
           }
         });
       });

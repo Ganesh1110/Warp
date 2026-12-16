@@ -1467,6 +1467,7 @@
         stream.output += ev.chunk || "";
         renderTerminal();
         renderChrome();
+        if (state.viewMode === "home") renderHome();
         break;
       }
 
@@ -1485,6 +1486,7 @@
         renderChrome();
         renderChatStream();
         renderRightPanel();
+        if (state.viewMode === "home") renderHome();
         break;
       }
 
@@ -1501,6 +1503,7 @@
         renderChrome();
         renderChatStream();
         renderRightPanel();
+        if (state.viewMode === "home") renderHome();
         break;
       }
     }
@@ -1584,6 +1587,8 @@
       if (state.sidebarSection === "chat" || state.sidebarSection === "sessions") {
         renderSidebar();
       }
+      if (state.viewMode === "home") renderHome();
+      if (state.viewMode === "history") CA.renderHistoryScreen({ loadSession, setViewMode });
     } catch {
       // Ignore if disconnected
     }

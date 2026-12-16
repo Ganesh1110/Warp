@@ -173,9 +173,16 @@
     $("homeViewHistoryBtn")?.addEventListener("click", () => setViewMode?.("history"));
 
     body.querySelectorAll("[data-home-session]").forEach((row) => {
-      row.addEventListener("click", () => {
+      const openRow = () => {
         loadSession?.(row.dataset.homeSession);
         setViewMode?.("agent");
+      };
+      row.addEventListener("click", openRow);
+      row.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openRow();
+        }
       });
     });
   }
