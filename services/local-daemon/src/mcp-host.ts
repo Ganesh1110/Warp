@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { collectAncestorDirs } from "./customizations.ts";
 
 export interface McpServerConfig {
@@ -117,11 +117,12 @@ class StdioMcpClient {
     const proc = this.proc;
     this.proc = null;
     if (proc && !proc.killed && proc.pid) {
+      const pid = proc.pid;
       if (process.platform === "win32") {
-        execFile("taskkill", ["/pid", String(proc.pid), "/T", "/F"], () => {});
+        execFile("taskkill", ["/pid", String(pid), "/T", "/F"], () => {});
       } else {
         try {
-          process.kill(-proc.pid, "SIGTERM");
+          process.kill(-pid, "SIGTERM");
         } catch {
           try {
             proc.kill("SIGTERM");
@@ -129,6 +130,18 @@ class StdioMcpClient {
             // Already exited
           }
         }
+        const killTimer = setTimeout(() => {
+          try {
+            process.kill(-pid, "SIGKILL");
+          } catch {
+            try {
+              proc.kill("SIGKILL");
+            } catch {
+              // Already exited
+            }
+          }
+        }, 500);
+        killTimer.unref();
       }
     }
   }
@@ -217,6 +230,14 @@ export function loadMcpConfigs(
   return merged;
 }
 
+function canonicalizeWorkspacePath(workspacePath: string): string {
+  try {
+    return realpathSync(workspacePath);
+  } catch {
+    return resolvePath(workspacePath);
+  }
+}
+
 function configFingerprint(cfg: McpServerConfig, cwd: string): string {
   return JSON.stringify({
     command: cfg.command,
@@ -235,16 +256,17 @@ export class McpHost {
   private configuredWorkspace = "";
 
   configure(workspacePath: string, globalConfigDir?: string): void {
-    if (this.configuredWorkspace && this.configuredWorkspace !== workspacePath) {
+    const canonical = canonicalizeWorkspacePath(workspacePath);
+    if (this.configuredWorkspace && this.configuredWorkspace !== canonical) {
       // Revoke approvals and stop servers from the previous workspace
       this.closeAll();
     }
-    this.configuredWorkspace = workspacePath;
+    this.configuredWorkspace = canonical;
 
-    const configs = loadMcpConfigs(workspacePath, globalConfigDir);
+    const configs = loadMcpConfigs(canonical, globalConfigDir);
     for (const [name, client] of this.clients) {
       const nextCfg = configs[name];
-      if (!nextCfg || configFingerprint(nextCfg, workspacePath) !== client.fingerprint) {
+      if (!nextCfg || configFingerprint(nextCfg, canonical) !== client.fingerprint) {
         client.close();
         this.clients.delete(name);
         this.approvedFingerprints.delete(name);
@@ -252,7 +274,7 @@ export class McpHost {
     }
     for (const [name, cfg] of Object.entries(configs)) {
       if (!this.clients.has(name)) {
-        this.clients.set(name, new StdioMcpClient(name, cfg, workspacePath, configFingerprint(cfg, workspacePath)));
+        this.clients.set(name, new StdioMcpClient(name, cfg, canonical, configFingerprint(cfg, canonical)));
       }
     }
   }
@@ -376,30 +398,32 @@ export class McpHostRegistry {
   private readonly hosts = new Map<string, McpHost>();
 
   getHost(workspacePath: string, globalConfigDir?: string): McpHost {
-    let host = this.hosts.get(workspacePath);
+    const key = canonicalizeWorkspacePath(workspacePath);
+    let host = this.hosts.get(key);
     if (!host) {
       host = new McpHost();
-      this.hosts.set(workspacePath, host);
+      this.hosts.set(key, host);
     }
-    host.configure(workspacePath, globalConfigDir);
+    host.configure(key, globalConfigDir);
     return host;
   }
 
   closeWorkspace(workspacePath: string): void {
-    const host = this.hosts.get(workspacePath);
+    const key = canonicalizeWorkspacePath(workspacePath);
+    const host = this.hosts.get(key);
     if (host) {
       host.closeAll();
-      this.hosts.delete(workspacePath);
+      this.hosts.delete(key);
     }
   }
 
   approveServer(workspacePath: string, serverName: string): boolean {
-    const host = this.hosts.get(workspacePath);
+    const host = this.hosts.get(canonicalizeWorkspacePath(workspacePath));
     return host ? host.approveServer(serverName) : false;
   }
 
   revokeServer(workspacePath: string, serverName: string): boolean {
-    const host = this.hosts.get(workspacePath);
+    const host = this.hosts.get(canonicalizeWorkspacePath(workspacePath));
     return host ? host.revokeServer(serverName) : false;
   }
 

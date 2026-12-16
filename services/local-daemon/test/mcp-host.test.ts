@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -132,7 +132,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     expect(info.approved).toBe(false);
     expect(info.connected).toBe(false);
     expect(info.command).toBe(process.execPath);
-    expect(info.cwd).toBe(root1);
+    expect(info.cwd).toBe(realpathSync(root1));
     expect(info.envKeys).toEqual(["DEMO_KEY"]);
 
     // Once approved, connectEagerServers connects it
@@ -214,5 +214,92 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     expect(hostB.listServers()[0]?.connected).toBe(true);
 
     reg.closeAll();
+  });
+
+  it("terminates MCP server grandchild processes on revoke and invalidates approval on config change", async () => {
+    const root = mkdtempSync(join(tmpdir(), "agy-mcp-tree-"));
+    tempDirs.push(root);
+    mkdirSync(join(root, ".agents"), { recursive: true });
+
+    const pidFile = join(root, "grandchild.pid");
+    const childScript = join(root, "grandchild.mjs");
+    writeFileSync(childScript, `setInterval(() => {}, 1000);\n`, "utf8");
+
+    const serverScript = join(root, "parent-mcp.mjs");
+    writeFileSync(
+      serverScript,
+      `
+      import { spawn } from "node:child_process";
+      import { writeFileSync } from "node:fs";
+      const gc = spawn(process.execPath, [${JSON.stringify(childScript)}], { stdio: "ignore" });
+      writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid), "utf8");
+      let buf = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\\n")) !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (msg.method === "initialize") {
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: {} } }) + "\\n");
+          } else if (msg.method === "tools/list") {
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "noop" }] } }) + "\\n");
+          }
+        }
+      });
+      `,
+      "utf8",
+    );
+
+    const cfgPath = join(root, ".agents", "mcp_config.json");
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({ mcpServers: { treeSrv: { command: process.execPath, args: [serverScript], eager: true } } }),
+      "utf8",
+    );
+
+    const host = new McpHost();
+    hosts.push(host);
+    host.configure(root, join(root, "no-global"));
+    host.approveServer("treeSrv");
+    await host.connectEagerServers();
+    expect(host.listServers()[0]?.connected).toBe(true);
+
+    // Wait briefly for grandchild.pid to be written
+    let gcPid = 0;
+    for (let i = 0; i < 20; i++) {
+      try {
+        gcPid = Number(require("node:fs").readFileSync(pidFile, "utf8").trim());
+        if (gcPid > 0) break;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(gcPid).toBeGreaterThan(0);
+
+    // Config change while running must close server and invalidate approval
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({ mcpServers: { treeSrv: { command: process.execPath, args: [serverScript], eager: true, env: { CHANGED: "1" } } } }),
+      "utf8",
+    );
+    host.configure(root, join(root, "no-global"));
+    expect(host.listServers()[0]?.approved).toBe(false);
+    expect(host.listServers()[0]?.connected).toBe(false);
+
+    // Verify grandchild process was terminated (wait up to 1s for OS cleanup)
+    let alive = true;
+    for (let i = 0; i < 20; i++) {
+      try {
+        process.kill(gcPid, 0);
+        await new Promise((r) => setTimeout(r, 50));
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    expect(alive).toBe(false);
   });
 });

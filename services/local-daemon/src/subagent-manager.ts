@@ -132,9 +132,10 @@ export class SubagentManager {
               : { "fs.read": "allow" as const, "fs.write": "deny" as const, "process.exec": "deny" as const, "git.read": "allow" as const, "git.write": "deny" as const, "net.access": "deny" as const }
           : { "fs.read": "allow" as const, "fs.write": "deny" as const, "process.exec": "deny" as const, "git.read": "allow" as const, "git.write": "deny" as const, "net.access": "deny" as const };
 
+      const subWorkspaceId = `${input.parentWorkspaceId}:sub:${record.id.slice(0, 8)}`;
       runtime = createExecutionRuntime({
         workspaceRoot: record.workspacePath,
-        workspaceId: `${input.parentWorkspaceId}:sub:${record.id.slice(0, 8)}`,
+        workspaceId: subWorkspaceId,
         policy: subagentPolicy,
       });
 
@@ -169,7 +170,7 @@ export class SubagentManager {
           } catch {}
           const sRes = await runtime.executor.execute(
             { id: sc.id, tool: sc.name as ToolName, arguments: sArgs },
-            { sessionId: input.parentSessionId, workspaceId: input.parentWorkspaceId },
+            { sessionId: input.parentSessionId, workspaceId: subWorkspaceId },
           );
           messages.push({ role: "tool", content: JSON.stringify(sRes), toolCallId: sc.id, name: sc.name });
         }

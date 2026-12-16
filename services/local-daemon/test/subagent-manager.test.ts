@@ -127,4 +127,81 @@ describe("SubagentManager worktree isolation", () => {
     expect(existsSync(join(rec.workspacePath, "evil.txt"))).toBe(false);
     await mgr.kill(rec.id);
   });
+
+  it("enforces policy matrix for auto, turbo, and inherit subagents", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "agy-sub-matrix-"));
+    tempDirs.push(repo);
+
+    execFileSync("git", ["init"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+    writeFileSync(join(repo, "README.md"), "hello\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repo });
+
+    const runCase = async (workspaceMode: "branch" | "inherit", parentPolicyMode: "review" | "auto" | "turbo") => {
+      let step = 0;
+      const toolResults: string[] = [];
+      const provider: ModelProvider = {
+        config: { id: "fake", kind: "custom", label: "Fake", baseUrl: "http://fake", model: "fake-1" },
+        connect: async () => {},
+        listModels: async () => [],
+        getCapabilities: async () => ({ chat: true, streaming: false, tools: true, jsonMode: true, vision: false }),
+        healthCheck: async () => ({ ok: true }),
+        chat: async (messages) => {
+          step += 1;
+          if (step === 1) {
+            return {
+              content: "",
+              toolCalls: [
+                { id: "w1", name: "write_file", arguments: JSON.stringify({ path: "ok.txt", content: "hi" }) },
+                { id: "t1", name: "terminal_start", arguments: JSON.stringify({ command: "echo hi" }) },
+              ],
+              finishReason: "tool_calls",
+            };
+          }
+          for (const m of messages) {
+            if (m.role === "tool" && m.content) toolResults.push(m.content);
+          }
+          return { content: "Done.", toolCalls: [], finishReason: "stop" };
+        },
+        async *stream() {
+          throw new Error("unused");
+        },
+      };
+      const mgr = new SubagentManager();
+      const rec = await mgr.launch({
+        parentSessionId: `s-${workspaceMode}-${parentPolicyMode}`,
+        parentWorkspacePath: repo,
+        parentWorkspaceId: "w-mat",
+        parentPolicyMode,
+        provider,
+        model: "fake-1",
+        role: "Tester",
+        task: "Test matrix",
+        systemPrompt: "Subagent.",
+        tools: [],
+        workspaceMode,
+        async: false,
+        emit: () => {},
+      });
+      await mgr.kill(rec.id);
+      return toolResults;
+    };
+
+    // auto + branch: write_file allowed, terminal_start denied
+    const autoBranch = await runCase("branch", "auto");
+    expect(autoBranch[0]).toContain('"status":"completed"');
+    expect(autoBranch[1]).toContain('"status":"denied"');
+
+    // turbo + branch: both allowed
+    const turboBranch = await runCase("branch", "turbo");
+    expect(turboBranch[0]).toContain('"status":"completed"');
+    expect(turboBranch[1]).toContain('"status":"completed"');
+
+    // turbo + inherit: still read-only (both denied)
+    const turboInherit = await runCase("inherit", "turbo");
+    expect(turboInherit[0]).toContain('"status":"denied"');
+    expect(turboInherit[1]).toContain('"status":"denied"');
+  });
 });
