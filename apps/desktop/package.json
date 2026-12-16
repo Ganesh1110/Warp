@@ -41,6 +41,7 @@
       "main/**/*",
       "preload/**/*",
       "renderer/**/*",
+      "build/icon.png",
       "package.json"
     ],
     "extraResources": [

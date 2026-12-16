@@ -18,7 +18,7 @@
   // ── Icon Hydration ────────────────────────────────────────────────────────
   function mountStaticIcons() {
     $("toggleSidebarBtn").innerHTML = Icons.sidebarLeft(16);
-    $("brandMark").innerHTML = Icons.sparkles(12);
+    $("brandMark").innerHTML = Icons.warp(13);
     $("cmdPaletteBtn").innerHTML = Icons.search(15);
     $("toggleRightBtn").innerHTML = Icons.sidebarRight(16);
     $("settingsBtn").innerHTML = Icons.settings(15);
@@ -739,7 +739,7 @@
     if (state.timeline.length === 0) {
       stream.innerHTML = `
         <div class="empty-hero">
-          <div class="empty-hero-icon">${Icons.sparkles(24)}</div>
+          <div class="empty-hero-icon">${Icons.warp(24)}</div>
           <span class="empty-hero-kicker">Local-first agent workspace</span>
           <h2>Warp Workspace</h2>
           <p>Open a workspace and ask the agent to inspect, edit, test, or explain your codebase.</p>

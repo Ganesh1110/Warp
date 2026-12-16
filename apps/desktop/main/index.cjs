@@ -156,6 +156,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 620,
     backgroundColor: "#0d0f14",
+    icon: path.join(__dirname, "..", "build", "icon.png"),
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "index.cjs"),
       contextIsolation: true,

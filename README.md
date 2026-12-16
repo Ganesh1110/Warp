@@ -1,110 +1,102 @@
-# Warp
+<p align="center">
+  <img src="apps/desktop/build/logo.svg" alt="Warp Logo" width="88" height="88" />
+</p>
 
-A local-first, model-independent AI coding assistant. One agent platform, two
-interfaces: a desktop app and a VS Code extension. Both talk to the same local
-daemon, which owns the model gateway, the execution runtime, permissions, and
-sessions.
+<h1 align="center">Warp</h1>
 
-> **Design principle:** the model generates decisions; the execution runtime
-> performs actions. Models never run shell commands directly — every action goes
-> through a validated tool registry and the permission engine.
+<p align="center">
+  <strong>Local-first, model-independent AI coding workspace.</strong><br />
+  One local daemon. Desktop IDE, VS Code extension, and CLI — bring your own local or cloud models with full permission control.
+</p>
 
-## Status
+---
 
-This repository is the runnable foundation of the platform. The core systems are
-implemented and tested:
+## Why Warp?
 
-| Area                                                                  | Status               |
-| --------------------------------------------------------------------- | -------------------- |
-| Shared contracts (tools, events, provider types)                      | Implemented          |
-| Permission engine (path containment, command analysis)                | Implemented + tested |
-| Execution runtime (files, process manager, git, tool executor)        | Implemented + tested |
-| Model gateway (Ollama, LM Studio, vLLM, OpenAI-compatible, InfoSpica) | Implemented          |
-| Compatibility test suite + scoring                                    | Implemented + tested |
-| Local daemon (HTTP + WebSocket JSON-RPC, SQLite, agent loop)          | Implemented + tested |
-| Desktop app (Electron main/preload/renderer)                          | Scaffolded           |
-| VS Code extension                                                     | Scaffolded           |
-| CLI client                                                            | Scaffolded           |
-| Python planning service (FastAPI)                                     | Stub                 |
+> **Design principle:** the model generates decisions; the execution runtime performs actions. Models never run shell commands directly — every action passes through a validated tool registry and the permission engine.
+
+- **Model-independent**: Connect **Ollama**, **LM Studio**, **vLLM**, **OpenAI-compatible**, or **InfoSpica** providers — switch models per workspace or task without vendor lock-in.
+- **Local-first daemon**: A single loopback HTTP + WebSocket JSON-RPC daemon (`127.0.0.1:4319`) backed by SQLite owns sessions, workspaces, tools, and permissions.
+- **Full Desktop IDE**: Multi-view Electron workspace (**Projects**, **Agent**, **Split**, **Editor**, **Control**, **Changes**, **Knowledge**, **Models**), integrated terminal, file `@`-mentions, PDF/DOCX/XLSX/image attachments, git checkpoints, and auto-updates.
+- **Permissioned Execution**: Path-contained filesystem tools, command analysis, and interactive approval cards before writes, installs, or destructive operations.
+- **Extensible**: Supports MCP servers (`mcp_config.json`), custom skills/rules, and isolated git-worktree subagents.
+
+---
+
+## Platform Status
+
+| Component | Description | Status |
+| --- | --- | --- |
+| **Desktop App** (`apps/desktop`) | Electron IDE with bundled daemon & auto-updater | Active |
+| **Local Daemon** (`services/local-daemon`) | HTTP + WS JSON-RPC server, SQLite, agent loop, MCP host | Implemented + tested |
+| **Permission Engine** (`packages/permission-engine`) | Workspace path containment & command policy engine | Implemented + tested |
+| **Execution Runtime** (`packages/execution-runtime`) | File tools, process manager, git snapshots, tool executor | Implemented + tested |
+| **Model Gateway** (`packages/model-adapters`) | Ollama, LM Studio, vLLM, OpenAI-compatible, InfoSpica | Implemented + tested |
+| **Compatibility Suite** (`packages/compatibility-tests`) | Automated tool-calling benchmark & scoring | Implemented + tested |
+| **VS Code Extension** (`apps/vscode-extension`) | IDE client connected to the local daemon | Scaffolded |
+| **CLI Client** (`apps/cli`) | Command-line JSON-RPC client | Scaffolded |
+
+---
 
 ## Quickstart
 
+### 1. Download Desktop Installer
+Grab the latest macOS (`.dmg` / `.zip`), Windows (`.exe`), or Linux (`.AppImage` / `.deb` / `.tar.gz`) release from [GitHub Releases](https://github.com/Ganesh1110/Warp/releases).
+
+### 2. Run from Source
+
 ```bash
+git clone https://github.com/Ganesh1110/Warp.git
+cd Warp
+
 npm install
 npm run typecheck
 npm test
 
-# Start the daemon (writes a token; pass --no-auth for local dev)
+# Start the local daemon (dev mode)
 npm run daemon -- --no-auth --db ./data/code-agent.db
-# or: npm run daemon -- --port 4319 --db ./data/code-agent.db
 ```
 
-The daemon listens on `127.0.0.1:4319` by default. It exposes:
+To launch the **Warp Desktop App** in development:
 
-- `GET /health` — liveness.
-- `GET /status` — workspaces and providers (token required unless `--no-auth`).
-- `WS /?token=<token>` — JSON-RPC requests and `{ kind: "event" }` notifications.
+```bash
+cd apps/desktop
+npm install
+npm start
+```
 
-### Register a provider
+To build desktop installers locally:
+
+```bash
+cd apps/desktop
+npm run dist:mac    # or dist:win / dist:linux
+```
+
+---
+
+## Registering a Provider
 
 ```bash
 # Ollama (local)
-curl -s http://127.0.0.1:11434/api/tags   # ensure Ollama is running
+curl -s http://127.0.0.1:11434/api/tags
 
-# Via CLI once the CLI is installed (apps/cli):
 code-agent provider:register --json '{"id":"ollama","kind":"ollama","label":"Ollama","baseUrl":"http://127.0.0.1:11434","model":"llama3.1:8b"}'
 
-# InfoSpica (hosted, OpenAI-compatible). Keep the key out of config:
-#   set CODE_AGENT_SECRET_INFOSPICA and use "apiKeyRef":"secure-store:infospica"
+# OpenAI-compatible / InfoSpica (keep keys in env, never in config)
 code-agent provider:register --json '{"id":"infospica-gemma","kind":"infospica","label":"InfoSpica Gemma","baseUrl":"https://chatbot.infospica.in/v1","model":"gemma-4-12b-it","apiKeyRef":"secure-store:infospica"}'
 ```
 
-### Run a task
+You can also add and manage providers directly from **Settings → Providers & Keys** in the Warp desktop app.
+
+### Check Model Compatibility
 
 ```bash
-code-agent task "Add an npm test script and verify it runs" --workspace . --provider ollama --model llama3.1:8b
-```
-
-### Check a model's agent compatibility
-
-```bash
-code-agent compat --provider ollama --model llama3.1:8b
-# or from the monorepo:
 npm run compat -- --kind ollama --model llama3.1:8b
 ```
 
-## Repository layout
+---
 
-```
-code-agent/
-├── apps/
-│   ├── desktop/            Electron + vanilla-JS renderer (thin WS client)
-│   ├── vscode-extension/   Thin WS client for the IDE
-│   └── cli/                Command-line JSON-RPC client
-├── packages/
-│   ├── agent-contracts/    Zod schemas + shared types
-│   ├── permission-engine/  Policy + path/command evaluation
-│   ├── execution-runtime/  FileTools, ProcessManager, GitManager, ToolExecutor
-│   ├── model-adapters/     ModelProvider implementations + registry
-│   └── compatibility-tests/ Runner + scoring
-├── services/
-│   ├── local-daemon/       HTTP+WS server, SQLite, agent loop
-│   └── python-agent/       FastAPI planning stub
-├── database/               schema.sql + migrations
-├── tests/                  Integration tests
-└── docs/                   Architecture, security, model compatibility
-```
-
-The desktop app, VS Code extension, and CLI are **not** part of the root npm
-workspace so the core install stays light. Install them individually:
-
-```bash
-cd apps/desktop && npm install            # pulls Electron
-cd apps/vscode-extension && npm install && npm run compile
-cd apps/cli && npm install
-```
-
-## How a task flows
+## How a Task Flows
 
 ```
 UI ──agent.start──▶ Daemon ──chat(tools)──▶ Model
@@ -114,31 +106,41 @@ UI ──agent.start──▶ Daemon ──chat(tools)──▶ Model
                       └─ events ──▶ UI (streaming, approvals, terminal)
 ```
 
-1. The daemon loads the session and builds a system prompt with the workspace.
-2. The model returns either text or tool calls.
-3. Each tool call is validated against a zod schema, evaluated by the permission
-   engine, executed by the runtime, and the structured result is fed back.
-4. The loop continues until the model stops calling tools or the step limit.
-5. Events (tool start/finish, output deltas, terminal output, approval requests)
-   stream to every connected client.
+1. The daemon loads the session, workspace context, and customizations (rules, skills, MCP tools).
+2. The model returns text or structured tool calls.
+3. Each tool call is validated against a Zod schema, checked by the permission engine, and executed by the runtime (with interactive user approval when required).
+4. Events stream in real time (`agent.output.delta`, `agent.tool.started`, `terminal.output`, approval requests) to all connected clients.
 
-## Security model
+---
 
-- Daemon binds to loopback only and requires a per-process token.
-- Filesystem tools refuse paths outside the workspace (symlinks resolved).
-- Writes, installs, deletes, network access, and destructive commands default to
-  "ask"; privilege escalation and secret reads default to "deny".
-- Electron renderer runs with `contextIsolation`, `sandbox`, no Node integration,
-  and a minimal preload bridge.
-- API keys are referenced (`apiKeyRef`) and resolved from the environment /
-  credential store — never persisted in provider config.
+## Security Model
 
-See `docs/security/README.md` for the full policy table.
+- **Loopback-only daemon**: Binds to `127.0.0.1` and requires a per-process auth token.
+- **Path containment**: Filesystem tools resolve symlinks and block reads/writes outside the active workspace.
+- **Default-safe policies**: Writes, package installs, deletes, and network/destructive commands default to `"ask"`; privilege escalation and secret reads default to `"deny"`.
+- **Sandboxed UI**: Electron renderer runs with `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, and a minimal preload bridge.
+- **Secret isolation**: API keys use `apiKeyRef` resolved from environment/secure store and are never persisted in provider configs.
 
-## Roadmap (next slices)
+---
 
-- Replace the `child_process` terminal with a `node-pty` spawner for full TTYs.
-- Git checkpoints/rollback wired into the UI.
-- Session resume with full tool-call history reconstruction.
-- MCP tool management and multi-agent/worktree support.
-- Packaged installers and OS-level sandboxing.
+## Repository Layout
+
+```
+Warp/
+├── apps/
+│   ├── desktop/            Electron desktop IDE & bundled daemon
+│   ├── vscode-extension/   VS Code extension client
+│   └── cli/                Command-line JSON-RPC client
+├── packages/
+│   ├── agent-contracts/    Zod schemas & shared contracts
+│   ├── permission-engine/  Policy & path/command evaluation
+│   ├── execution-runtime/  FileTools, ProcessManager, GitManager, ToolExecutor
+│   ├── model-adapters/     ModelProvider implementations & registry
+│   └── compatibility-tests/ Model tool-calling benchmark & scoring
+├── services/
+│   ├── local-daemon/       HTTP + WS server, SQLite, agent loop, MCP host
+│   └── python-agent/       FastAPI planning service stub
+├── database/               SQLite schema & migrations
+├── tests/                  Integration & E2E tests
+└── docs/                   Architecture, security, and design docs
+```

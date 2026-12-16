@@ -85,6 +85,7 @@
     `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
   CA.Icons = {
+    warp: (s = 15) => svg('<path d="M3 6l4.5 12L12 9l4.5 9L21 6"/>', s),
     sparkles: (s = 15) => svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M5 3v4M3 5h4M19 17v4M17 19h4"/>', s),
     chat: (s = 15) => svg('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>', s),
     sessions: (s = 15) => svg('<path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9"/>', s),
