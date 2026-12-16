@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -57,8 +57,10 @@ class StdioMcpClient {
 
   async connect(timeoutMs = 10_000): Promise<void> {
     if (this.connected) return;
+    const isWin = process.platform === "win32";
     this.proc = spawn(this.config.command, this.config.args ?? [], {
       cwd: this.cwd || undefined,
+      detached: !isWin,
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, ...(this.config.env ?? {}) },
     });
@@ -112,10 +114,23 @@ class StdioMcpClient {
       p.reject(new Error(`MCP server '${this.name}' closed`));
     }
     this.pending.clear();
-    if (this.proc && !this.proc.killed) {
-      this.proc.kill("SIGTERM");
-    }
+    const proc = this.proc;
     this.proc = null;
+    if (proc && !proc.killed && proc.pid) {
+      if (process.platform === "win32") {
+        execFile("taskkill", ["/pid", String(proc.pid), "/T", "/F"], () => {});
+      } else {
+        try {
+          process.kill(-proc.pid, "SIGTERM");
+        } catch {
+          try {
+            proc.kill("SIGTERM");
+          } catch {
+            // Already exited
+          }
+        }
+      }
+    }
   }
 
   private notify(method: string, params: Record<string, unknown>): void {
@@ -320,18 +335,27 @@ export class McpHost {
   async callTool(serverName: string, toolName: string, args: Record<string, unknown>): Promise<unknown> {
     const client = this.clients.get(serverName);
     if (!client) throw new Error(`Unknown MCP server: ${serverName}`);
+    if (!this.isApproved(serverName)) {
+      throw new Error(`MCP server '${serverName}' is not approved`);
+    }
     return client.callTool(toolName, args);
   }
 
   async listResources(serverName: string): Promise<unknown> {
     const client = this.clients.get(serverName);
     if (!client) throw new Error(`Unknown MCP server: ${serverName}`);
+    if (!this.isApproved(serverName)) {
+      throw new Error(`MCP server '${serverName}' is not approved`);
+    }
     return client.listResources();
   }
 
   async readResource(serverName: string, uri: string): Promise<unknown> {
     const client = this.clients.get(serverName);
     if (!client) throw new Error(`Unknown MCP server: ${serverName}`);
+    if (!this.isApproved(serverName)) {
+      throw new Error(`MCP server '${serverName}' is not approved`);
+    }
     return client.readResource(uri);
   }
 
@@ -341,5 +365,48 @@ export class McpHost {
     }
     this.clients.clear();
     this.approvedFingerprints.clear();
+  }
+}
+
+/**
+ * Workspace-scoped registry of McpHost instances so concurrent sessions
+ * in different workspaces never disrupt each other's MCP servers or approvals.
+ */
+export class McpHostRegistry {
+  private readonly hosts = new Map<string, McpHost>();
+
+  getHost(workspacePath: string, globalConfigDir?: string): McpHost {
+    let host = this.hosts.get(workspacePath);
+    if (!host) {
+      host = new McpHost();
+      this.hosts.set(workspacePath, host);
+    }
+    host.configure(workspacePath, globalConfigDir);
+    return host;
+  }
+
+  closeWorkspace(workspacePath: string): void {
+    const host = this.hosts.get(workspacePath);
+    if (host) {
+      host.closeAll();
+      this.hosts.delete(workspacePath);
+    }
+  }
+
+  approveServer(workspacePath: string, serverName: string): boolean {
+    const host = this.hosts.get(workspacePath);
+    return host ? host.approveServer(serverName) : false;
+  }
+
+  revokeServer(workspacePath: string, serverName: string): boolean {
+    const host = this.hosts.get(workspacePath);
+    return host ? host.revokeServer(serverName) : false;
+  }
+
+  closeAll(): void {
+    for (const host of this.hosts.values()) {
+      host.closeAll();
+    }
+    this.hosts.clear();
   }
 }

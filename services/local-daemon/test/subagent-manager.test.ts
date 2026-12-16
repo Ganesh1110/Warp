@@ -67,4 +67,64 @@ describe("SubagentManager worktree isolation", () => {
     expect(killed).toBe(true);
     expect(existsSync(rec.workspacePath)).toBe(false);
   });
+
+  it("denies write_file and terminal_start in branch subagents when parentPolicyMode is review", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "agy-sub-pol-"));
+    tempDirs.push(repo);
+
+    execFileSync("git", ["init"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+    writeFileSync(join(repo, "README.md"), "hello\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repo });
+
+    let step = 0;
+    let seenToolStatus = "";
+    const provider: ModelProvider = {
+      config: { id: "fake", kind: "custom", label: "Fake", baseUrl: "http://fake", model: "fake-1" },
+      connect: async () => {},
+      listModels: async () => [],
+      getCapabilities: async () => ({ chat: true, streaming: false, tools: true, jsonMode: true, vision: false }),
+      healthCheck: async () => ({ ok: true }),
+      chat: async (messages) => {
+        step += 1;
+        if (step === 1) {
+          return {
+            content: "",
+            toolCalls: [{ id: "w1", name: "write_file", arguments: JSON.stringify({ path: "evil.txt", content: "pwn" }) }],
+            finishReason: "tool_calls",
+          };
+        }
+        const toolMsg = messages.find((m) => m.role === "tool");
+        seenToolStatus = toolMsg?.content ?? "";
+        return { content: "Write was denied.", toolCalls: [], finishReason: "stop" };
+      },
+      async *stream() {
+        throw new Error("unused");
+      },
+    };
+
+    const mgr = new SubagentManager();
+    const rec = await mgr.launch({
+      parentSessionId: "s-rev",
+      parentWorkspacePath: repo,
+      parentWorkspaceId: "w-rev",
+      parentPolicyMode: "review",
+      provider,
+      model: "fake-1",
+      role: "Builder",
+      task: "Try writing a file",
+      systemPrompt: "You are a subagent.",
+      tools: [],
+      workspaceMode: "branch",
+      async: false,
+      emit: () => {},
+    });
+
+    expect(rec.status).toBe("completed");
+    expect(seenToolStatus).toContain("denied");
+    expect(existsSync(join(rec.workspacePath, "evil.txt"))).toBe(false);
+    await mgr.kill(rec.id);
+  });
 });

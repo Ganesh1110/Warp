@@ -9,7 +9,7 @@ import { ChildProcessSpawner, FileTools, GitManager, ProcessManager, TOOL_DEFINI
 import { DEFAULT_TESTS, runCompatibilitySuite } from "@code-agent/compatibility-tests";
 import { Database } from "./db.ts";
 import { getWorkspaceDiagnostics } from "./diagnostics.ts";
-import { McpHost } from "./mcp-host.ts";
+import { McpHostRegistry } from "./mcp-host.ts";
 import { WorkspaceManager } from "./workspace-manager.ts";
 import { AgentLoop } from "./agent-loop.ts";
 import { HybridRetriever, ProjectIndexer } from "./project-intelligence.ts";
@@ -43,7 +43,7 @@ export class DaemonServer {
   private readonly indexer: ProjectIndexer;
   private readonly retriever: HybridRetriever;
   private readonly snapshots = new SnapshotManager();
-  private readonly mcp = new McpHost();
+  private readonly mcp = new McpHostRegistry();
   private readonly subagents = new SubagentManager();
   private readonly userProcesses: ProcessManager;
   private readonly startedAt = Date.now();
@@ -303,7 +303,8 @@ export class DaemonServer {
         return updated;
       }
       case "project.delete": {
-        this.mcp.closeAll();
+        const proj = this.db.getProject(String(params.projectId));
+        if (proj) this.mcp.closeWorkspace(proj.rootPath);
         return { ok: this.db.deleteProject(String(params.projectId)) };
       }
       case "project.index": {
@@ -594,19 +595,25 @@ export class DaemonServer {
       case "mcp.list": {
         if (typeof params.projectId === "string") {
           const project = this.db.getProject(params.projectId);
-          if (project) this.mcp.configure(project.rootPath);
+          if (project) return this.mcp.getHost(project.rootPath).listServers();
         }
-        return this.mcp.listServers();
+        return [];
       }
       case "mcp.approve": {
         const name = String(params.serverName ?? "");
-        const ok = this.mcp.approveServer(name);
-        return { ok, servers: this.mcp.listServers() };
+        const project = typeof params.projectId === "string" ? this.db.getProject(params.projectId) : undefined;
+        if (!project) return { ok: false, servers: [] };
+        const host = this.mcp.getHost(project.rootPath);
+        const ok = host.approveServer(name);
+        return { ok, servers: host.listServers() };
       }
       case "mcp.revoke": {
         const name = String(params.serverName ?? "");
-        const ok = this.mcp.revokeServer(name);
-        return { ok, servers: this.mcp.listServers() };
+        const project = typeof params.projectId === "string" ? this.db.getProject(params.projectId) : undefined;
+        if (!project) return { ok: false, servers: [] };
+        const host = this.mcp.getHost(project.rootPath);
+        const ok = host.revokeServer(name);
+        return { ok, servers: host.listServers() };
       }
       case "subagents.list":
         return this.subagents.list(typeof params.sessionId === "string" ? params.sessionId : undefined);

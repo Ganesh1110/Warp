@@ -9,7 +9,7 @@ import { discoverCustomizations, formatCustomizationsPrompt, type CustomizationB
 import type { Database } from "./db.ts";
 import { getWorkspaceDiagnostics, isDiagnosticSupportedFile } from "./diagnostics.ts";
 import { extractDocumentText } from "./document-parser.ts";
-import { McpHost } from "./mcp-host.ts";
+import { McpHostRegistry } from "./mcp-host.ts";
 import { HybridRetriever } from "./project-intelligence.ts";
 import { generateRepoMap } from "./repo-map.ts";
 import { SnapshotManager } from "./snapshot-manager.ts";
@@ -34,7 +34,7 @@ export interface AgentDeps {
   getProvider: (id: string) => ModelProvider | undefined;
   emit: (event: DaemonEvent) => void;
   snapshots?: SnapshotManager;
-  mcp?: McpHost;
+  mcp?: McpHostRegistry;
   subagents?: SubagentManager;
 }
 
@@ -348,12 +348,12 @@ function systemPrompt(
 export class AgentLoop {
   private readonly sessions = new Map<string, SessionState>();
   private readonly snapshots: SnapshotManager;
-  private readonly mcp: McpHost;
+  private readonly mcp: McpHostRegistry;
   private readonly subagents: SubagentManager;
 
   constructor(private readonly deps: AgentDeps) {
     this.snapshots = deps.snapshots ?? new SnapshotManager();
-    this.mcp = deps.mcp ?? new McpHost();
+    this.mcp = deps.mcp ?? new McpHostRegistry();
     this.subagents = deps.subagents ?? new SubagentManager();
   }
 
@@ -363,14 +363,14 @@ export class AgentLoop {
     const mode: AgentMode = input.mode ?? "build";
     const policyMode: ExecutionPolicyMode = input.policyMode ?? "review";
     const customizations = discoverCustomizations({ workspacePath: workspace.path });
-    this.mcp.configure(workspace.path);
+    const mcpHost = this.mcp.getHost(workspace.path);
     if (policyMode === "turbo") {
-      for (const srv of this.mcp.listServers()) {
-        if (srv.eager) this.mcp.approveServer(srv.name);
+      for (const srv of mcpHost.listServers()) {
+        if (srv.eager) mcpHost.approveServer(srv.name);
       }
     }
-    void this.mcp.connectEagerServers();
-    const mcpIndex = this.mcp.formatPromptIndex();
+    void mcpHost.connectEagerServers();
+    const mcpIndex = mcpHost.formatPromptIndex();
     const { contextText, retrievedSources } = this.buildProjectContext(workspace, input.message);
     const fullContext = [mcpIndex, contextText].filter(Boolean).join("\n\n");
 
@@ -765,7 +765,8 @@ export class AgentLoop {
         return { callId: call.id, tool: "call_mcp_tool", status: "denied" as const, error: "MCP tool calls are disabled in plan mode.", durationMs: 0 };
       }
       this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "call_mcp_tool", arguments: args });
-      const srv = this.mcp.getServer(serverName);
+      const mcpHost = this.mcp.getHost(session.workspace.path);
+      const srv = mcpHost.getServer(serverName);
       if (srv && !srv.approved) {
         const envNote = srv.envKeys.length > 0 ? ` | env overrides: ${srv.envKeys.join(", ")}` : "";
         const cmdDisplay = [srv.command, ...srv.args].join(" ");
@@ -787,7 +788,7 @@ export class AgentLoop {
           this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "call_mcp_tool", status: "denied", durationMs: deniedRes.durationMs, result: deniedRes });
           return deniedRes;
         }
-        this.mcp.approveServer(serverName);
+        mcpHost.approveServer(serverName);
       }
       const approved = await this.requestApproval(session.id, {
         callId: call.id,
@@ -808,7 +809,7 @@ export class AgentLoop {
         return deniedRes;
       }
       try {
-        const output = await this.mcp.callTool(serverName, toolName, mcpArgs);
+        const output = await mcpHost.callTool(serverName, toolName, mcpArgs);
         const res = { callId: call.id, tool: "call_mcp_tool", status: "completed" as const, output, durationMs: Date.now() - started };
         this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "call_mcp_tool", status: "completed", durationMs: res.durationMs, result: res });
         return res;
@@ -839,6 +840,7 @@ export class AgentLoop {
           parentSessionId: session.id,
           parentWorkspacePath: session.workspace.path,
           parentWorkspaceId: session.workspace.id,
+          parentPolicyMode: session.policyMode,
           provider,
           model: session.model,
           role,

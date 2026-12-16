@@ -186,7 +186,7 @@
           btn.addEventListener("click", async () => {
             const name = btn.dataset.mcpApprove;
             try {
-              await rpc.call("mcp.approve", { serverName: name });
+              await rpc.call("mcp.approve", { projectId: state.activeProject?.id, serverName: name });
               CA.toast(`Approved MCP server "${name}"`, "ok");
               void renderSettingsIntegrations();
             } catch (err) {
@@ -199,7 +199,7 @@
           btn.addEventListener("click", async () => {
             const name = btn.dataset.mcpRevoke;
             try {
-              await rpc.call("mcp.revoke", { serverName: name });
+              await rpc.call("mcp.revoke", { projectId: state.activeProject?.id, serverName: name });
               CA.toast(`Revoked & stopped MCP server "${name}"`, "warn");
               void renderSettingsIntegrations();
             } catch (err) {

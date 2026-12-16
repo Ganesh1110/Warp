@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { McpHost } from "../src/mcp-host.ts";
+import { McpHost, McpHostRegistry } from "../src/mcp-host.ts";
 
 const tempDirs: string[] = [];
 const hosts: McpHost[] = [];
@@ -68,6 +68,11 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     expect(host.listServers()).toHaveLength(1);
     expect(host.listServers()[0]?.connected).toBe(false);
 
+    // Host boundary must reject unapproved callTool() calls directly
+    await expect(host.callTool("mock", "echo_upper", { text: "hello" })).rejects.toThrow("not approved");
+
+    // Once approved, lazy server connects and runs the tool
+    expect(host.approveServer("mock")).toBe(true);
     const out = (await host.callTool("mock", "echo_upper", { text: "hello" })) as {
       content: { text: string }[];
     };
@@ -147,5 +152,67 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     host.approveServer("eagerSrv");
     host.configure(root2, join(root2, "no-global"));
     expect(host.listServers()).toHaveLength(0);
+  });
+
+  it("isolates MCP hosts per workspace via McpHostRegistry", async () => {
+    const wsA = mkdtempSync(join(tmpdir(), "agy-mcp-reg-a-"));
+    const wsB = mkdtempSync(join(tmpdir(), "agy-mcp-reg-b-"));
+    tempDirs.push(wsA, wsB);
+    mkdirSync(join(wsA, ".agents"), { recursive: true });
+    mkdirSync(join(wsB, ".agents"), { recursive: true });
+
+    const serverScript = join(wsA, "reg-mcp.mjs");
+    writeFileSync(
+      serverScript,
+      `
+      let buf = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\\n")) !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (msg.method === "initialize") {
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: {} } }) + "\\n");
+          } else if (msg.method === "tools/list") {
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping" }] } }) + "\\n");
+          }
+        }
+      });
+      `,
+      "utf8",
+    );
+
+    writeFileSync(
+      join(wsA, ".agents", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { srvA: { command: process.execPath, args: [serverScript], eager: true } } }),
+      "utf8",
+    );
+    writeFileSync(
+      join(wsB, ".agents", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { srvB: { command: process.execPath, args: [serverScript], eager: true } } }),
+      "utf8",
+    );
+
+    const reg = new McpHostRegistry();
+    const hostA = reg.getHost(wsA, join(wsA, "no-global"));
+    const hostB = reg.getHost(wsB, join(wsB, "no-global"));
+
+    hostA.approveServer("srvA");
+    hostB.approveServer("srvB");
+    await hostA.connectEagerServers();
+    await hostB.connectEagerServers();
+
+    expect(hostA.listServers()[0]?.connected).toBe(true);
+    expect(hostB.listServers()[0]?.connected).toBe(true);
+
+    // Closing workspace A must not affect workspace B
+    reg.closeWorkspace(wsA);
+    expect(hostB.listServers()[0]?.connected).toBe(true);
+
+    reg.closeAll();
   });
 });

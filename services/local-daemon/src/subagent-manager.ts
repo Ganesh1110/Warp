@@ -32,6 +32,7 @@ export interface LaunchSubagentInput {
   parentSessionId: string;
   parentWorkspacePath: string;
   parentWorkspaceId: string;
+  parentPolicyMode?: "review" | "auto" | "turbo";
   provider: ModelProvider;
   model: string;
   role: string;
@@ -121,13 +122,20 @@ export class SubagentManager {
   private async runSubagent(record: SubagentRecord, input: LaunchSubagentInput): Promise<void> {
     let runtime: ExecutionRuntime | null = null;
     try {
+      const policyMode = input.parentPolicyMode ?? "review";
+      const subagentPolicy =
+        record.workspaceMode === "branch"
+          ? policyMode === "turbo"
+            ? { "fs.read": "allow" as const, "fs.write": "allow" as const, "process.exec": "allow" as const, "git.read": "allow" as const, "git.write": "allow" as const, "net.access": "deny" as const }
+            : policyMode === "auto"
+              ? { "fs.read": "allow" as const, "fs.write": "allow" as const, "process.exec": "deny" as const, "git.read": "allow" as const, "git.write": "deny" as const, "net.access": "deny" as const }
+              : { "fs.read": "allow" as const, "fs.write": "deny" as const, "process.exec": "deny" as const, "git.read": "allow" as const, "git.write": "deny" as const, "net.access": "deny" as const }
+          : { "fs.read": "allow" as const, "fs.write": "deny" as const, "process.exec": "deny" as const, "git.read": "allow" as const, "git.write": "deny" as const, "net.access": "deny" as const };
+
       runtime = createExecutionRuntime({
         workspaceRoot: record.workspacePath,
         workspaceId: `${input.parentWorkspaceId}:sub:${record.id.slice(0, 8)}`,
-        policy:
-          record.workspaceMode === "branch"
-            ? { "fs.read": "allow", "fs.write": "allow", "process.exec": "allow", "git.read": "allow", "git.write": "ask", "net.access": "deny" }
-            : { "fs.read": "allow", "fs.write": "deny", "process.exec": "deny", "git.read": "allow", "git.write": "deny", "net.access": "deny" },
+        policy: subagentPolicy,
       });
 
       const messages: ChatMessage[] = [
