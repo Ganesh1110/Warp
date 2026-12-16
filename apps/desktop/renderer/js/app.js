@@ -195,11 +195,18 @@
       termPanel.style.height = `${next}px`;
     });
 
+    const savedTermH = Number(storage.get("terminalHeight"));
+    if (savedTermH >= 100 && savedTermH <= 440) {
+      termPanel.style.height = `${savedTermH}px`;
+    }
+
     window.addEventListener("mouseup", () => {
       if (!termDragging) return;
       termDragging = false;
       termHandle.classList.remove("dragging");
       document.body.style.cursor = "";
+      const h = Math.round(termPanel.getBoundingClientRect().height);
+      if (h >= 100 && h <= 440) storage.set("terminalHeight", h);
     });
   }
 
@@ -727,293 +734,15 @@
     }
   }
 
-  // ── Center Chat & Tool Timeline Rendering ─────────────────────────────────
+  // ── Center Chat & Tool Timeline Rendering (delegated to js/chat.js) ───────
   function renderChatStream() {
-    const stream = $("chatStream");
-    const scrollEl = $("chatScroll");
-    const wasNearBottom =
-      scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 72;
-    const prevScrollTop = scrollEl.scrollTop;
-    state.codeBlocks.clear();
-
-    if (state.timeline.length === 0) {
-      stream.innerHTML = `
-        <div class="empty-hero">
-          <div class="empty-hero-icon">${Icons.warp(24)}</div>
-          <span class="empty-hero-kicker">Local-first agent workspace</span>
-          <h2>Warp Workspace</h2>
-          <p>Open a workspace and ask the agent to inspect, edit, test, or explain your codebase.</p>
-          <div class="starter-grid">
-            <button type="button" class="starter-chip" data-starter="Inspect the project structure and summarize the architecture.">Inspect project structure &amp; architecture</button>
-            <button type="button" class="starter-chip" data-starter="Check git status and recent changes in this workspace.">Check git status &amp; recent changes</button>
-            <button type="button" class="starter-chip" data-starter="Run the test suite and report any failures.">Run test suite &amp; verify build</button>
-            <button type="button" class="starter-chip" data-starter="Search for TODO or FIXME comments across the codebase.">Find TODOs across codebase</button>
-          </div>
-        </div>
-      `;
-      stream.querySelectorAll("[data-starter]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          $("composerInput").value = btn.dataset.starter;
-          $("composerInput").focus();
-        });
-      });
-      return;
-    }
-
-    const activeTool = [...state.toolCalls.values()].find((t) => t.status === "running");
-    const thinkingHtml =
-      state.taskStatus === "running"
-        ? `
-          <div class="thinking-indicator">
-            <span class="pulse-dots"><span></span><span></span><span></span></span>
-            <span>${activeTool ? `Running <code class="inline-code">${escapeHtml(activeTool.tool)}</code>…` : "Thinking…"}</span>
-          </div>
-        `
-        : "";
-
-    const approvalsHtml = state.pendingApprovals
-      .map((a, idx) => {
-        const tool = state.toolCalls.get(a.callId);
-        return `
-          <div class="inline-approval-card" data-inline-approval="${idx}">
-            <div class="inline-approval-header">
-              <div class="inline-approval-header-left">
-                ${Icons.shield(14)}
-                <span>Approval Required${tool ? ` · ${escapeHtml(tool.tool)}` : ""}</span>
-              </div>
-              <span class="status-badge awaiting_approval">Awaiting Approval</span>
-            </div>
-            <div class="inline-approval-body">
-              <div>${escapeHtml(a.reason || "An operation requires your approval.")}</div>
-              ${
-                tool
-                  ? `<pre class="tool-pre">${escapeHtml(JSON.stringify(tool.arguments || {}, null, 2))}</pre>`
-                  : ""
-              }
-            </div>
-            <div class="inline-approval-footer">
-              <button type="button" class="btn-secondary-sm" data-inline-reject="${idx}" style="height:26px;">Reject</button>
-              <button type="button" class="btn-primary-sm" data-inline-approve="${idx}" style="height:26px;">Approve</button>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
-    stream.innerHTML =
-      state.timeline
-        .map((item) => {
-          if (item.kind === "tool") {
-            return renderToolCardHtml(item);
-          }
-          if (item.kind === "thought") {
-            const raw = String(item.text || "");
-            const isCtx = raw.startsWith("Retrieved project context:");
-            const sources = isCtx
-              ? raw
-                  .replace("Retrieved project context:", "")
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-              : [];
-            const title = isCtx
-              ? `Analyzed project context · ${sources.length} source${sources.length === 1 ? "" : "s"}`
-              : raw.slice(0, 80);
-            const bodyHtml = isCtx
-              ? sources
-                  .map((src) => {
-                    const filePath = src.split(":")[0];
-                    const clickable = filePath.includes("/") || filePath.includes(".");
-                    return `<span class="context-chip mono" ${clickable ? `data-thought-file="${escapeHtml(filePath)}" style="cursor:pointer;"` : ""}>${escapeHtml(src)}</span>`;
-                  })
-                  .join("")
-              : `<span>${escapeHtml(raw)}</span>`;
-            return `
-              <div class="thought-block collapsed" data-timeline-id="${escapeHtml(item.id)}">
-                <div class="thought-header" data-toggle-thought="${escapeHtml(item.id)}">
-                  <div class="thought-header-left">
-                    ${Icons.sparkles(13)}
-                    <span class="truncate">${escapeHtml(title)}</span>
-                  </div>
-                  <span class="pill-meta">${CA.formatTime(item.ts)}</span>
-                </div>
-                <div class="thought-body">${bodyHtml}</div>
-              </div>
-            `;
-          }
-          const roleLabel =
-            item.kind === "user"
-              ? "You"
-              : item.kind === "assistant"
-                ? "Warp"
-                : "Error";
-        const rendered =
-          item.kind === "assistant"
-            ? renderMarkdown(item.text || "", item.id)
-            : { html: `<div class="md-content"><p>${escapeHtml(item.text || "")}</p></div>`, blocks: [] };
-
-        for (const b of rendered.blocks) {
-          state.codeBlocks.set(b.id, b);
-        }
-
-        const imagesHtml =
-          Array.isArray(item.images) && item.images.length > 0
-            ? `<div class="msg-images">${item.images
-                .map(
-                  (img) =>
-                    `<img class="msg-image-thumb" src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name || "screenshot")}" title="${escapeHtml(img.name || "screenshot")}" />`,
-                )
-                .join("")}</div>`
-            : "";
-        const docsHtml =
-          Array.isArray(item.documents) && item.documents.length > 0
-            ? `<div class="msg-images">${item.documents
-                .map((doc) => `<span class="context-chip mono">${Icons.file(12)} ${escapeHtml(doc.name)}</span>`)
-                .join("")}</div>`
-            : "";
-        return `
-          <article class="msg ${escapeHtml(item.kind)}" data-timeline-id="${escapeHtml(item.id)}">
-            <div class="msg-header">
-              <span class="msg-role ${escapeHtml(item.kind)}">${escapeHtml(roleLabel)} · ${CA.formatTime(item.ts)}</span>
-              <div class="msg-actions">
-                <button type="button" class="msg-action-btn" data-copy-msg="${escapeHtml(item.id)}">Copy</button>
-                ${
-                  item.kind === "user"
-                    ? `<button type="button" class="msg-action-btn" data-retry-msg="${escapeHtml(item.id)}">Retry</button>`
-                    : ""
-                }
-              </div>
-            </div>
-            ${imagesHtml}
-            ${docsHtml}
-            <div class="msg-body">${rendered.html}</div>
-          </article>
-        `;
-      })
-      .join("") + approvalsHtml + thinkingHtml;
-
-    stream.querySelectorAll("[data-inline-approve]").forEach((btn) => {
-      btn.addEventListener("click", () => resolveApproval(Number(btn.dataset.inlineApprove), true));
+    CA.renderChatStream({
+      resolveApproval,
+      openProjectFileInEditor,
+      openInEditor,
+      stopTask,
+      setViewMode,
     });
-
-    stream.querySelectorAll("[data-inline-reject]").forEach((btn) => {
-      btn.addEventListener("click", () => resolveApproval(Number(btn.dataset.inlineReject), false));
-    });
-
-    stream.querySelectorAll("[data-toggle-thought]").forEach((hdr) => {
-      hdr.addEventListener("click", () => {
-        const block = hdr.closest(".thought-block");
-        if (block) block.classList.toggle("collapsed");
-      });
-    });
-
-    stream.querySelectorAll("[data-thought-file]").forEach((chip) => {
-      chip.addEventListener("click", (e) => {
-        e.stopPropagation();
-        openProjectFileInEditor(chip.dataset.thoughtFile);
-      });
-    });
-
-    // Bind message & code block actions
-    stream.querySelectorAll("[data-copy-msg]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const item = state.timeline.find((t) => t.id === btn.dataset.copyMsg);
-        if (item) copyText(item.text || "");
-      });
-    });
-
-    stream.querySelectorAll("[data-retry-msg]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const item = state.timeline.find((t) => t.id === btn.dataset.retryMsg);
-        if (item && item.text) {
-          $("composerInput").value = item.text;
-          $("composerInput").focus();
-        }
-      });
-    });
-
-    stream.querySelectorAll('[data-action="copy-code"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const b = state.codeBlocks.get(btn.dataset.codeId);
-        if (b) copyText(b.code);
-      });
-    });
-
-    stream.querySelectorAll('[data-action="open-code"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const b = state.codeBlocks.get(btn.dataset.codeId);
-        if (b) openInEditor(`snippet.${b.lang || "txt"}`, b.code, b.lang);
-      });
-    });
-
-    stream.querySelectorAll("[data-open-file]").forEach((el) => {
-      el.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const filePath = el.dataset.openFile;
-        if (filePath) openProjectFileInEditor(filePath);
-      });
-    });
-
-    stream.querySelectorAll("[data-toggle-tool]").forEach((hdr) => {
-      hdr.addEventListener("click", () => {
-        const card = hdr.closest(".tool-card");
-        if (card) card.classList.toggle("collapsed");
-      });
-    });
-
-    if (wasNearBottom) {
-      scrollEl.scrollTop = scrollEl.scrollHeight;
-    } else {
-      scrollEl.scrollTop = prevScrollTop;
-    }
-  }
-
-  function renderToolCardHtml(tool) {
-    const status = tool.status || "running";
-    const summaryArg =
-      tool.arguments?.path || tool.arguments?.command || tool.arguments?.pattern || "";
-    const duration = tool.durationMs !== undefined ? CA.formatDuration(tool.durationMs) : "";
-    const resultStr =
-      tool.result !== undefined
-        ? typeof tool.result === "string"
-          ? tool.result
-          : JSON.stringify(tool.result, null, 2)
-        : "";
-
-    const hasFilePath = typeof tool.arguments?.path === "string" && tool.arguments.path.length > 0;
-    const summaryHtml = hasFilePath
-      ? `<button type="button" class="tool-card-summary mono chat-file-link" data-open-file="${escapeHtml(tool.arguments.path)}" title="Open in Editor / Split View">${escapeHtml(String(summaryArg))}</button>`
-      : `<span class="tool-card-summary mono">${escapeHtml(String(summaryArg))}</span>`;
-
-    return `
-      <div class="tool-card ${escapeHtml(status)} ${status === "completed" ? "collapsed" : ""}" data-timeline-id="${escapeHtml(tool.id)}">
-        <div class="tool-card-header" data-toggle-tool="${escapeHtml(tool.callId)}">
-          <div class="tool-card-left">
-            ${Icons.cpu(14)}
-            <span class="tool-card-name">${escapeHtml(tool.tool)}</span>
-            ${summaryHtml}
-          </div>
-          <div class="tool-card-right">
-            ${duration ? `<span class="tool-duration">${escapeHtml(duration)}</span>` : ""}
-            <span class="status-badge ${escapeHtml(status)}">${escapeHtml(status.replace("_", " "))}</span>
-          </div>
-        </div>
-        <div class="tool-card-body">
-          <div>
-            <div class="tool-section-title">Arguments</div>
-            <pre class="tool-pre">${escapeHtml(JSON.stringify(tool.arguments || {}, null, 2))}</pre>
-          </div>
-          ${
-            resultStr
-              ? `<div>
-                  <div class="tool-section-title">Result</div>
-                  <pre class="tool-pre">${escapeHtml(resultStr.slice(0, 6000))}</pre>
-                </div>`
-              : ""
-          }
-        </div>
-      </div>
-    `;
   }
 
   // ── Right Panel — Agent Activity & Context ────────────────────────────────
@@ -1265,45 +994,9 @@
     }
   }
 
-  // ── Terminal Panel ────────────────────────────────────────────────────────
+  // ── Terminal Panel (delegated to js/terminal.js) ────────────────────────
   function renderTerminal() {
-    const tabsEl = $("terminalTabs");
-    const outEl = $("terminalOutput");
-    const streams = [...state.terminalStreams.values()];
-
-    if (streams.length === 0) {
-      tabsEl.innerHTML = `<span class="terminal-tab active">Agent Terminal</span>`;
-      outEl.textContent = "Waiting for agent terminal output...";
-      return;
-    }
-
-    if (!state.activeTerminalId || !state.terminalStreams.has(state.activeTerminalId)) {
-      state.activeTerminalId = streams[streams.length - 1].processId;
-    }
-
-    tabsEl.innerHTML = streams
-      .map(
-        (s) => `
-      <button type="button" class="terminal-tab ${s.processId === state.activeTerminalId ? "active" : ""}" data-term-id="${escapeHtml(s.processId)}">
-        <span class="status-dot ${s.status === "running" ? "running" : "connected"}"></span>
-        <span class="mono">${escapeHtml(s.processId.slice(0, 10))}</span>
-      </button>
-    `,
-      )
-      .join("");
-
-    tabsEl.querySelectorAll("[data-term-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.activeTerminalId = btn.dataset.termId;
-        renderTerminal();
-      });
-    });
-
-    const active = state.terminalStreams.get(state.activeTerminalId);
-    outEl.textContent = active ? active.output : "";
-    if (state.terminalAutoScroll) {
-      outEl.scrollTop = outEl.scrollHeight;
-    }
+    CA.renderTerminal();
   }
 
   // ── Composer Prompt History (ArrowUp / ArrowDown) ─────────────────────────
@@ -1598,12 +1291,14 @@
 
       case "agent.focus": {
         state.agentFocus = ev.focus || "";
+        renderChatStream();
         renderRightPanel();
         break;
       }
 
       case "agent.steps": {
         state.agentSteps = Array.isArray(ev.steps) ? ev.steps : [];
+        renderChatStream();
         renderRightPanel();
         break;
       }
@@ -2202,7 +1897,9 @@
     try {
       await rpc.call("agent.cancel", { sessionId: state.activeSessionId });
       state.taskStatus = "cancelled";
+      state.streamingAssistantId = null;
       renderChrome();
+      renderChatStream();
       renderRightPanel();
       toast("Task cancelled", "warn");
     } catch (err) {
@@ -2266,58 +1963,45 @@
     $("settingsModal").classList.add("hidden");
   }
 
-  // ── Command Palette ───────────────────────────────────────────────────────
-  const COMMANDS = [
-    { id: "new-chat", label: "New Agent Chat", kbd: "Cmd/Ctrl+N", run: startNewChat },
-    { id: "open-ws", label: "Open Workspace Folder", kbd: "", run: pickAndOpenWorkspace },
-    { id: "toggle-sidebar", label: "Toggle Left Sidebar", kbd: "Cmd/Ctrl+B", run: () => toggleSidebar() },
-    { id: "toggle-right", label: "Toggle Activity & Context Panel", kbd: "", run: () => toggleRightPanel() },
-    { id: "toggle-terminal", label: "Toggle Integrated Terminal", kbd: "Cmd/Ctrl+`", run: () => toggleTerminal() },
-    { id: "view-projects", label: "Open Projects Home", kbd: "", run: () => setViewMode("projects") },
-    { id: "view-agent", label: "Switch to Agent View", kbd: "", run: () => setViewMode("agent") },
-    { id: "view-split", label: "Switch to Split View (Agent + Editor)", kbd: "", run: () => setViewMode("split") },
-    { id: "view-editor", label: "Switch to Editor View", kbd: "", run: () => setViewMode("editor") },
-    { id: "view-control", label: "Open Agent Control Center", kbd: "", run: () => setViewMode("control") },
-    { id: "view-changes", label: "Open Code Changes Review", kbd: "", run: () => setViewMode("changes") },
-    { id: "view-knowledge", label: "Open Project Knowledge & Memory", kbd: "", run: () => setViewMode("knowledge") },
-    { id: "view-models", label: "Open Model Intelligence Panel", kbd: "", run: () => setViewMode("models") },
-    { id: "toggle-theme", label: "Toggle Dark / Light Theme", kbd: "", run: () => applyTheme(state.theme === "dark" ? "light" : "dark") },
-    { id: "open-settings", label: "Daemon & Provider Settings", kbd: "Cmd/Ctrl+,", run: openSettingsModal },
-    { id: "clear-term", label: "Clear Active Terminal", kbd: "", run: () => clearActiveTerminal() },
-  ];
+  // ── Command Palette (delegated to js/command-palette.js) ────────────────
+  let paletteCtrl = null;
+
+  function ensurePalette() {
+    if (!paletteCtrl) {
+      paletteCtrl = CA.initCommandPalette({
+        startNewChat,
+        pickAndOpenWorkspace,
+        openWorkspaceByPath,
+        toggleSidebar,
+        toggleRightPanel,
+        toggleTerminal,
+        setViewMode,
+        applyTheme,
+        openSettingsModal,
+        clearActiveTerminal,
+        stopTask,
+        resolveApproval,
+        attachFileToComposer,
+        reindexActiveProject,
+        createCheckpoint,
+        loadSession,
+        renderChrome,
+        renderRightPanel,
+      });
+    }
+    return paletteCtrl;
+  }
 
   function openPalette() {
-    $("paletteModal").classList.remove("hidden");
-    $("paletteInput").value = "";
-    renderPaletteItems("");
-    $("paletteInput").focus();
+    ensurePalette().open();
   }
 
   function closePalette() {
-    $("paletteModal").classList.add("hidden");
+    ensurePalette().close();
   }
 
   function renderPaletteItems(query) {
-    const q = query.trim().toLowerCase();
-    const list = COMMANDS.filter((c) => !q || c.label.toLowerCase().includes(q));
-    const el = $("paletteList");
-    el.innerHTML = list
-      .map(
-        (c, idx) => `
-      <div class="palette-item ${idx === 0 ? "selected" : ""}" data-cmd-id="${escapeHtml(c.id)}">
-        <span>${escapeHtml(c.label)}</span>
-        ${c.kbd ? `<span class="kbd">${escapeHtml(c.kbd)}</span>` : ""}
-      </div>
-    `,
-      )
-      .join("");
-    el.querySelectorAll("[data-cmd-id]").forEach((row) => {
-      row.addEventListener("click", () => {
-        const cmd = COMMANDS.find((c) => c.id === row.dataset.cmdId);
-        closePalette();
-        if (cmd) cmd.run();
-      });
-    });
+    ensurePalette().render(query);
   }
 
   // ── Helper Toggles ────────────────────────────────────────────────────────
@@ -2819,76 +2503,9 @@
     }
   }
 
+  // ── Changes Review (delegated to js/changes.js) ──────────────────────────
   function renderChangesReview() {
-    const body = $("changesBody");
-    if (!body) return;
-    $("changesCountMeta").textContent = `${state.codeChanges.length} modification${state.codeChanges.length === 1 ? "" : "s"}`;
-
-    if (state.codeChanges.length === 0) {
-      body.innerHTML = `
-        <div class="empty-hero">
-          <div class="empty-hero-icon">${Icons.code(20)}</div>
-          <h2>No Code Changes Yet</h2>
-          <p>File writes, patches (<code>apply_patch</code>), and <code>git_diff</code> outputs from the agent will appear here for line-by-line review.</p>
-        </div>
-      `;
-      return;
-    }
-
-    const active = state.codeChanges.find((c) => c.id === state.activeChangeId) || state.codeChanges[state.codeChanges.length - 1];
-    state.activeChangeId = active.id;
-
-    const diffLinesHtml = active.diffText
-      .split("\n")
-      .map((line) => {
-        const cls = line.startsWith("+") && !line.startsWith("+++")
-          ? "add"
-          : line.startsWith("-") && !line.startsWith("---")
-            ? "del"
-            : line.startsWith("@@")
-              ? "hunk"
-              : "";
-        return `<div class="diff-line ${cls}">${escapeHtml(line)}</div>`;
-      })
-      .join("");
-
-    body.innerHTML = `
-      <div class="changes-list">
-        ${state.codeChanges
-          .slice()
-          .reverse()
-          .map(
-            (c) => `
-          <div class="list-item ${c.id === active.id ? "active" : ""}" data-change-id="${escapeHtml(c.id)}">
-            ${Icons.file(14)}
-            <div class="list-item-main">
-              <div class="list-item-title mono">${escapeHtml(c.path)}</div>
-              <div class="list-item-sub">
-                <span class="diff-stat-add">+${c.added}</span>
-                <span class="diff-stat-del">-${c.removed}</span>
-                · ${c.reviewed ? "Reviewed" : c.tool}
-              </div>
-            </div>
-          </div>
-        `,
-          )
-          .join("")}
-      </div>
-      <div class="changes-diff-view">
-        <div class="editor-breadcrumbs">
-          <span class="mono truncate">${escapeHtml(active.path)} (${escapeHtml(active.tool)})</span>
-          <span class="status-badge ${active.reviewed ? "completed" : "pending"}">${active.reviewed ? "Reviewed" : "Unreviewed"}</span>
-        </div>
-        <div class="diff-scroll">${diffLinesHtml}</div>
-      </div>
-    `;
-
-    body.querySelectorAll("[data-change-id]").forEach((el) => {
-      el.addEventListener("click", () => {
-        state.activeChangeId = el.dataset.changeId;
-        renderChangesReview();
-      });
-    });
+    CA.renderChangesReview({ openProjectFileInEditor });
   }
 
   // ── 3. Model Intelligence Panel & Provider Registration ───────────────────
@@ -3151,8 +2768,11 @@
       }
     });
     $("changesRollbackBtn").addEventListener("click", async () => {
-      const cpId = $("changesCheckpointSelect")?.value;
+      const sel = $("changesCheckpointSelect");
+      const cpId = sel?.value;
+      const cpLabel = sel?.options?.[sel.selectedIndex]?.text || cpId;
       if (!state.activeProject || !cpId) return toast("Select a checkpoint first", "warn");
+      if (!global.confirm(`Roll back workspace "${state.activeProject.name}" to checkpoint "${cpLabel}"?`)) return;
       try {
         await rpc.call("project.rollback", { projectId: state.activeProject.id, checkpointId: cpId });
         await refreshProjectContext();
@@ -3593,17 +3213,38 @@
       state.terminalAutoScroll = !state.terminalAutoScroll;
       $("terminalAutoScrollBtn").textContent = `Auto-scroll: ${state.terminalAutoScroll ? "On" : "Off"}`;
     });
+    const termHistory = [];
+    let termHistIdx = -1;
+    $("terminalCmdInput").addEventListener("keydown", (e) => {
+      if (e.key === "ArrowUp" && termHistory.length > 0) {
+        e.preventDefault();
+        termHistIdx = termHistIdx < 0 ? termHistory.length - 1 : Math.max(0, termHistIdx - 1);
+        $("terminalCmdInput").value = termHistory[termHistIdx] || "";
+      } else if (e.key === "ArrowDown" && termHistIdx >= 0) {
+        e.preventDefault();
+        termHistIdx++;
+        if (termHistIdx >= termHistory.length) {
+          termHistIdx = -1;
+          $("terminalCmdInput").value = "";
+        } else {
+          $("terminalCmdInput").value = termHistory[termHistIdx] || "";
+        }
+      }
+    });
     $("terminalInputForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const cmd = $("terminalCmdInput").value.trim();
       if (!cmd) return;
       if (!state.activeProject) return toast("Open a project first", "warn");
+      termHistory.push(cmd);
+      termHistIdx = -1;
       $("terminalCmdInput").value = "";
       try {
         const proc = await rpc.call("terminal.exec", { projectId: state.activeProject.id, command: cmd });
         if (proc?.processId) {
           state.terminalStreams.set(proc.processId, {
             processId: proc.processId,
+            command: cmd,
             output: `$ ${cmd}\n`,
             status: "running",
             startedAt: Date.now(),
@@ -3649,12 +3290,7 @@
       if (e.target === $("paletteModal")) closePalette();
     });
     $("paletteInput").addEventListener("input", (e) => renderPaletteItems(e.target.value));
-    $("paletteInput").addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        const first = $("paletteList").querySelector("[data-cmd-id]");
-        if (first) first.click();
-      }
-    });
+    $("paletteInput").addEventListener("keydown", (e) => ensurePalette().handleKeydown(e));
 
     // Global keyboard shortcuts
     document.addEventListener("keydown", (e) => {
@@ -3720,12 +3356,20 @@
       if ($("cfgUpdateStatus")) {
         $("cfgUpdateStatus").textContent = u.message || u.status || "Idle";
       }
-      const ready = u.status === "downloaded";
-      if ($("cfgRestartUpdateBtn")) $("cfgRestartUpdateBtn").classList.toggle("hidden", !ready);
+      const isDownloaded = u.status === "downloaded";
+      const isManual = u.status === "manual-update";
+      const ready = isDownloaded || isManual;
+      const actionLabel = isManual
+        ? (u.version ? `Download Update (v${u.version})` : "Download Update")
+        : (u.version ? `Restart & Update (v${u.version})` : "Restart & Update");
+      if ($("cfgRestartUpdateBtn")) {
+        $("cfgRestartUpdateBtn").classList.toggle("hidden", !ready);
+        if (ready) $("cfgRestartUpdateBtn").textContent = isManual ? "Download Update" : "Restart & Update";
+      }
       if ($("topbarUpdateBtn")) {
         $("topbarUpdateBtn").classList.toggle("hidden", !ready);
         if (ready && $("topbarUpdateLabel")) {
-          $("topbarUpdateLabel").textContent = u.version ? `Restart & Update (v${u.version})` : "Restart & Update";
+          $("topbarUpdateLabel").textContent = actionLabel;
         }
       }
     }

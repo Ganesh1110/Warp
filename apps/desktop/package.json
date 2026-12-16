@@ -30,6 +30,7 @@
   "build": {
     "appId": "dev.warp.desktop",
     "productName": "Warp",
+    "afterSign": "scripts/after-sign.cjs",
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "publish": {
       "provider": "github"
@@ -84,6 +85,9 @@
           ]
         }
       ]
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-${os}-${arch}-portable.${ext}"
     },
     "linux": {
       "category": "Development",

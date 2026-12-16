@@ -1,5 +1,5 @@
-const { app, BrowserWindow, dialog, ipcMain } = require("electron");
-const { spawn } = require("node:child_process");
+const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const { spawn, spawnSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -179,7 +179,23 @@ function setUpdateState(patch) {
   }
 }
 
+const RELEASES_URL = "https://github.com/Ganesh1110/Warp/releases/latest";
+
+function isMacAppSigned() {
+  if (process.platform !== "darwin") return true;
+  if (!app.isPackaged) return false;
+  try {
+    const appBundlePath = path.resolve(process.resourcesPath, "..", "..");
+    const res = spawnSync("codesign", ["-dvv", appBundlePath], { encoding: "utf8" });
+    const output = `${res.stdout || ""}\n${res.stderr || ""}`;
+    return /^Authority=(?!\(unavailable\)).+/m.test(output);
+  } catch {
+    return false;
+  }
+}
+
 function getAutoUpdater() {
+  if (!app.isPackaged) return null;
   try {
     return require("electron-updater").autoUpdater;
   } catch {
@@ -191,11 +207,26 @@ function setupAutoUpdater() {
   const autoUpdater = getAutoUpdater();
   if (!autoUpdater) return;
 
+  const macSigned = isMacAppSigned();
+  if (process.platform === "darwin" && !macSigned) {
+    // Squirrel.Mac cannot self-update unsigned macOS bundles; surface a manual download instead.
+    autoUpdater.autoDownload = false;
+  }
+
   autoUpdater.on("checking-for-update", () => {
     setUpdateState({ status: "checking", message: "Checking for updates..." });
   });
   autoUpdater.on("update-available", (info) => {
-    setUpdateState({ status: "available", version: info?.version || "", message: `Downloading v${info?.version || "latest"}...` });
+    const version = info?.version || "latest";
+    if (process.platform === "darwin" && !macSigned) {
+      setUpdateState({
+        status: "manual-update",
+        version: info?.version || "",
+        message: `v${version} is available. Download the new installer from GitHub Releases.`,
+      });
+      return;
+    }
+    setUpdateState({ status: "available", version: info?.version || "", message: `Downloading v${version}...` });
   });
   autoUpdater.on("update-not-available", () => {
     setUpdateState({ status: "not-available", message: "You are on the latest version." });
@@ -216,7 +247,8 @@ function setupAutoUpdater() {
       detail: "Restart the application now to apply the update.",
     });
     if (res.response === 0) {
-      autoUpdater.quitAndInstall();
+      stopBundledDaemon();
+      autoUpdater.quitAndInstall(false, true);
     }
   });
 
@@ -226,6 +258,10 @@ function setupAutoUpdater() {
 ipcMain.handle("app:updateStatus", () => updateState);
 
 ipcMain.handle("app:checkForUpdates", async () => {
+  if (!app.isPackaged) {
+    setUpdateState({ status: "not-available", message: "Auto-update is only active in packaged builds." });
+    return updateState;
+  }
   const autoUpdater = getAutoUpdater();
   if (!autoUpdater) {
     setUpdateState({ status: "error", message: "Updater not available." });
@@ -239,10 +275,15 @@ ipcMain.handle("app:checkForUpdates", async () => {
   return updateState;
 });
 
-ipcMain.handle("app:restartAndUpdate", () => {
+ipcMain.handle("app:restartAndUpdate", async () => {
+  if (updateState.status === "manual-update") {
+    await shell.openExternal(RELEASES_URL);
+    return { ok: true, manual: true };
+  }
   const autoUpdater = getAutoUpdater();
   if (autoUpdater && updateState.status === "downloaded") {
-    autoUpdater.quitAndInstall();
+    stopBundledDaemon();
+    autoUpdater.quitAndInstall(false, true);
     return { ok: true };
   }
   return { ok: false };

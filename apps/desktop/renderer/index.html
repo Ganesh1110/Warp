@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*"
+      content="default-src 'self'; img-src 'self' data: blob:; font-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*"
     />
     <title>Warp</title>
     <link rel="stylesheet" href="tokens.css" />
@@ -568,8 +568,13 @@
     <!-- Command Palette -->
     <div class="modal-overlay hidden" id="paletteModal" role="dialog" aria-modal="true" aria-label="Command Palette">
       <div class="palette-card">
-        <input type="text" class="palette-input" id="paletteInput" placeholder="Type a command or search..." />
-        <div class="palette-list" id="paletteList"></div>
+        <input type="text" class="palette-input" id="paletteInput" placeholder="Search commands, projects, models, or sessions..." />
+        <div class="palette-list" id="paletteList" role="listbox"></div>
+        <div class="palette-footer">
+          <span><span class="kbd">↑↓</span> Navigate</span>
+          <span><span class="kbd">Enter</span> Run</span>
+          <span><span class="kbd">Esc</span> Close</span>
+        </div>
       </div>
     </div>
 
@@ -580,6 +585,10 @@
     <script defer src="js/markdown.js"></script>
     <script defer src="js/rpc.js"></script>
     <script defer src="js/state.js"></script>
+    <script defer src="js/chat.js"></script>
+    <script defer src="js/terminal.js"></script>
+    <script defer src="js/command-palette.js"></script>
+    <script defer src="js/changes.js"></script>
     <script defer src="js/app.js"></script>
   </body>
 </html>
