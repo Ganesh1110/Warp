@@ -389,6 +389,7 @@
             <button type="button" class="settings-nav-btn active" data-settings-tab="connection">Connection</button>
             <button type="button" class="settings-nav-btn" data-settings-tab="appearance">Appearance &amp; Agent</button>
             <button type="button" class="settings-nav-btn" data-settings-tab="providers">Providers &amp; Keys</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="integrations">MCP &amp; Rules</button>
             <button type="button" class="settings-nav-btn" data-settings-tab="workspace">Workspace &amp; Index</button>
             <button type="button" class="settings-nav-btn" data-settings-tab="shortcuts">Shortcuts</button>
           </nav>
@@ -406,6 +407,12 @@
               <div style="display:flex; gap:8px;">
                 <button type="button" class="btn-primary-sm" id="cfgConnectBtn">Connect</button>
                 <button type="button" class="btn-secondary-sm" id="cfgDisconnectBtn">Disconnect</button>
+                <button type="button" class="btn-secondary-sm" id="cfgRunDiagBtn">Run Diagnostics</button>
+              </div>
+              <div class="info-card" id="cfgDiagCard" style="margin-top:12px;">
+                <div class="info-row"><span class="k">Socket State</span><span class="v mono" id="cfgDiagState">—</span></div>
+                <div class="info-row"><span class="k">RPC Round-Trip</span><span class="v mono tabular-nums" id="cfgDiagRtt">—</span></div>
+                <div class="info-row"><span class="k">Daemon Service</span><span class="v mono" id="cfgDiagService">—</span></div>
               </div>
               <div class="field-group" style="margin-top:16px; padding-top:12px; border-top:1px solid var(--border-subtle);">
                 <label class="field-label">Application Updates (<span id="cfgAppVersion">v0.3.2</span>)</label>
@@ -457,10 +464,29 @@
             <!-- Providers & Keys Tab -->
             <div class="settings-tab-panel hidden" data-settings-panel="providers">
               <div style="display:flex; align-items:center; justify-content:space-between;">
-                <span class="field-label">Connected Providers</span>
+                <span class="field-label">Connected Providers &amp; Compatibility</span>
                 <button type="button" class="btn-primary-sm" id="settingsAddProviderBtn" style="height:24px; padding:0 10px; font-size:11px;">+ Add Provider / API Key</button>
               </div>
               <div id="settingsProviderList" style="display:flex; flex-direction:column; gap:6px;"></div>
+            </div>
+
+            <!-- MCP & Rules Tab -->
+            <div class="settings-tab-panel hidden" data-settings-panel="integrations">
+              <div style="display:flex; align-items:center; justify-content:space-between;">
+                <span class="field-label">MCP Servers (mcp_config.json)</span>
+                <button type="button" class="btn-secondary-sm" id="cfgRefreshMcpBtn" style="height:24px; padding:0 8px; font-size:11px;">Refresh MCP</button>
+              </div>
+              <div id="settingsMcpList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:14px;"></div>
+
+              <div class="field-group" style="padding-top:12px; border-top:1px solid var(--border-subtle);">
+                <span class="field-label">Workspace Rules &amp; Skills</span>
+                <div id="settingsRulesList" style="display:flex; flex-direction:column; gap:6px;"></div>
+              </div>
+
+              <div class="field-group" style="padding-top:12px; border-top:1px solid var(--border-subtle);">
+                <span class="field-label">Active Permission Policy</span>
+                <div class="info-card" id="settingsPolicySummary"></div>
+              </div>
             </div>
 
             <!-- Workspace & Index Tab -->
@@ -589,6 +615,7 @@
     <script defer src="js/terminal.js"></script>
     <script defer src="js/command-palette.js"></script>
     <script defer src="js/changes.js"></script>
+    <script defer src="js/settings.js"></script>
     <script defer src="js/app.js"></script>
   </body>
 </html>

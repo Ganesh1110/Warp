@@ -1907,29 +1907,9 @@
     }
   }
 
-  // ── Settings & Connection Modal ───────────────────────────────────────────
+  // ── Settings & Connection Modal (delegated to js/settings.js) ──────────
   function renderSettingsProviders() {
-    const el = $("settingsProviderList");
-    if (!el) return;
-    if (state.providers.length === 0) {
-      el.innerHTML = `<div class="list-item-sub">No providers registered in daemon.</div>`;
-      return;
-    }
-    el.innerHTML = state.providers
-      .map((p) => {
-        const h = state.providerHealth[p.id];
-        const ok = h ? h.ok : false;
-        return `
-          <div class="info-card" style="padding:8px 10px;">
-            <div class="info-row">
-              <span class="v">${escapeHtml(p.label || p.id)} <span class="k mono">(${escapeHtml(p.kind)})</span></span>
-              <span class="status-badge ${ok ? "completed" : "failed"}">${ok ? "Online" : "Offline"}</span>
-            </div>
-            <div class="list-item-sub mono">${escapeHtml(p.baseUrl)} · default: ${escapeHtml(p.model || "—")}</div>
-          </div>
-        `;
-      })
-      .join("");
+    CA.renderSettingsProviders({ renderChrome, renderRightPanel });
   }
 
   function switchSettingsTab(tab) {
@@ -1939,6 +1919,8 @@
     document.querySelectorAll("[data-settings-panel]").forEach((panel) => {
       panel.classList.toggle("hidden", panel.dataset.settingsPanel !== tab);
     });
+    if (tab === "integrations") void CA.renderSettingsIntegrations();
+    if (tab === "connection") void CA.runConnectionDiagnostics();
   }
 
   function openSettingsModal(tab = "connection") {
@@ -2889,6 +2871,9 @@
         toast(`Re-index failed: ${err.message}`, "error");
       }
     });
+
+    $("cfgRunDiagBtn")?.addEventListener("click", () => void CA.runConnectionDiagnostics());
+    $("cfgRefreshMcpBtn")?.addEventListener("click", () => void CA.renderSettingsIntegrations());
 
     $("closeSettingsBtn").addEventListener("click", closeSettingsModal);
     $("closeSettingsFooterBtn").addEventListener("click", closeSettingsModal);
