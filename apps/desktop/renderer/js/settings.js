@@ -154,18 +154,59 @@
           return;
         }
         mcpEl.innerHTML = list
-          .map(
-            (s) => `
-          <div class="info-card" style="padding:8px 10px;">
-            <div class="info-row">
-              <span class="v mono">${escapeHtml(s.name || s.id || "server")}</span>
-              <span class="status-badge ${s.connected || s.status === "connected" ? "completed" : "pending"}">${escapeHtml(s.status || (s.connected ? "connected" : "lazy"))}</span>
-            </div>
-            <div class="list-item-sub mono truncate">${escapeHtml(s.command || s.url || "stdio")}</div>
-          </div>
-        `,
-          )
+          .map((s) => {
+            const cmdLine = s.command ? [s.command, ...(s.args || [])].join(" ") : s.url || "stdio";
+            const envLabel = Array.isArray(s.envKeys) && s.envKeys.length > 0 ? ` · env: ${s.envKeys.join(", ")}` : "";
+            return `
+              <div class="info-card" style="padding:8px 10px;">
+                <div class="info-row">
+                  <span class="v mono">${escapeHtml(s.name || s.id || "server")}</span>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span class="badge">${s.approved ? "Approved" : "Untrusted"}</span>
+                    <span class="status-badge ${s.connected ? "completed" : "pending"}">${s.connected ? "Running" : s.eager ? "Eager (Stopped)" : "Lazy"}</span>
+                  </div>
+                </div>
+                <div class="list-item-sub mono truncate" title="${escapeHtml(cmdLine)}">${escapeHtml(cmdLine)}${escapeHtml(envLabel)}</div>
+                <div class="info-row" style="margin-top:6px;">
+                  <span class="list-item-sub mono truncate">${escapeHtml(s.cwd || "Workspace root")}</span>
+                  <div style="display:flex; gap:6px;">
+                    ${
+                      s.approved
+                        ? `<button type="button" class="msg-action-btn" data-mcp-revoke="${escapeHtml(s.name)}">Revoke &amp; Stop</button>`
+                        : `<button type="button" class="msg-action-btn" data-mcp-approve="${escapeHtml(s.name)}">Approve</button>`
+                    }
+                  </div>
+                </div>
+              </div>
+            `;
+          })
           .join("");
+
+        mcpEl.querySelectorAll("[data-mcp-approve]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const name = btn.dataset.mcpApprove;
+            try {
+              await rpc.call("mcp.approve", { serverName: name });
+              CA.toast(`Approved MCP server "${name}"`, "ok");
+              void renderSettingsIntegrations();
+            } catch (err) {
+              CA.toast(`Approve failed: ${err.message}`, "error");
+            }
+          });
+        });
+
+        mcpEl.querySelectorAll("[data-mcp-revoke]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const name = btn.dataset.mcpRevoke;
+            try {
+              await rpc.call("mcp.revoke", { serverName: name });
+              CA.toast(`Revoked & stopped MCP server "${name}"`, "warn");
+              void renderSettingsIntegrations();
+            } catch (err) {
+              CA.toast(`Revoke failed: ${err.message}`, "error");
+            }
+          });
+        });
       } catch (err) {
         mcpEl.innerHTML = `<div class="list-item-sub">Failed to load MCP servers: ${escapeHtml(err.message)}</div>`;
       }

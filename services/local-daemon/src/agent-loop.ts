@@ -364,6 +364,11 @@ export class AgentLoop {
     const policyMode: ExecutionPolicyMode = input.policyMode ?? "review";
     const customizations = discoverCustomizations({ workspacePath: workspace.path });
     this.mcp.configure(workspace.path);
+    if (policyMode === "turbo") {
+      for (const srv of this.mcp.listServers()) {
+        if (srv.eager) this.mcp.approveServer(srv.name);
+      }
+    }
     void this.mcp.connectEagerServers();
     const mcpIndex = this.mcp.formatPromptIndex();
     const { contextText, retrievedSources } = this.buildProjectContext(workspace, input.message);
@@ -760,6 +765,30 @@ export class AgentLoop {
         return { callId: call.id, tool: "call_mcp_tool", status: "denied" as const, error: "MCP tool calls are disabled in plan mode.", durationMs: 0 };
       }
       this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "call_mcp_tool", arguments: args });
+      const srv = this.mcp.getServer(serverName);
+      if (srv && !srv.approved) {
+        const envNote = srv.envKeys.length > 0 ? ` | env overrides: ${srv.envKeys.join(", ")}` : "";
+        const cmdDisplay = [srv.command, ...srv.args].join(" ");
+        const serverApproved = await this.requestApproval(session.id, {
+          callId: call.id,
+          tool: "call_mcp_tool",
+          permission: "process.exec",
+          reason: `Start MCP server "${serverName}" (${cmdDisplay}) in ${srv.cwd || session.workspace.path}${envNote}`,
+          command: `mcp-server:${serverName}`,
+        });
+        if (!serverApproved) {
+          const deniedRes = {
+            callId: call.id,
+            tool: "call_mcp_tool",
+            status: "denied" as const,
+            error: `Starting MCP server "${serverName}" was denied by user or policy`,
+            durationMs: Date.now() - started,
+          };
+          this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "call_mcp_tool", status: "denied", durationMs: deniedRes.durationMs, result: deniedRes });
+          return deniedRes;
+        }
+        this.mcp.approveServer(serverName);
+      }
       const approved = await this.requestApproval(session.id, {
         callId: call.id,
         tool: "call_mcp_tool",

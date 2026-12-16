@@ -22,6 +22,11 @@ export interface McpServerInfo {
   name: string;
   eager: boolean;
   connected: boolean;
+  approved: boolean;
+  command: string;
+  args: string[];
+  cwd: string;
+  envKeys: string[];
   tools: McpToolSchema[];
 }
 
@@ -42,6 +47,8 @@ class StdioMcpClient {
   constructor(
     readonly name: string,
     readonly config: McpServerConfig,
+    readonly cwd: string,
+    readonly fingerprint: string,
   ) {}
 
   get connected(): boolean {
@@ -51,6 +58,7 @@ class StdioMcpClient {
   async connect(timeoutMs = 10_000): Promise<void> {
     if (this.connected) return;
     this.proc = spawn(this.config.command, this.config.args ?? [], {
+      cwd: this.cwd || undefined,
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, ...(this.config.env ?? {}) },
     });
@@ -194,30 +202,87 @@ export function loadMcpConfigs(
   return merged;
 }
 
+function configFingerprint(cfg: McpServerConfig, cwd: string): string {
+  return JSON.stringify({
+    command: cfg.command,
+    args: cfg.args ?? [],
+    env: cfg.env ?? {},
+    cwd,
+  });
+}
+
 /**
- * Host managing stdio MCP servers with eager/lazy tool loading.
+ * Host managing stdio MCP servers with explicit approval and eager/lazy tool loading.
  */
 export class McpHost {
   private readonly clients = new Map<string, StdioMcpClient>();
+  private readonly approvedFingerprints = new Map<string, string>();
+  private configuredWorkspace = "";
 
   configure(workspacePath: string, globalConfigDir?: string): void {
+    if (this.configuredWorkspace && this.configuredWorkspace !== workspacePath) {
+      // Revoke approvals and stop servers from the previous workspace
+      this.closeAll();
+    }
+    this.configuredWorkspace = workspacePath;
+
     const configs = loadMcpConfigs(workspacePath, globalConfigDir);
     for (const [name, client] of this.clients) {
-      if (!configs[name]) {
+      const nextCfg = configs[name];
+      if (!nextCfg || configFingerprint(nextCfg, workspacePath) !== client.fingerprint) {
         client.close();
         this.clients.delete(name);
+        this.approvedFingerprints.delete(name);
       }
     }
     for (const [name, cfg] of Object.entries(configs)) {
       if (!this.clients.has(name)) {
-        this.clients.set(name, new StdioMcpClient(name, cfg));
+        this.clients.set(name, new StdioMcpClient(name, cfg, workspacePath, configFingerprint(cfg, workspacePath)));
       }
     }
   }
 
+  isApproved(serverName: string): boolean {
+    const client = this.clients.get(serverName);
+    if (!client) return false;
+    return this.approvedFingerprints.get(serverName) === client.fingerprint;
+  }
+
+  approveServer(serverName: string): boolean {
+    const client = this.clients.get(serverName);
+    if (!client) return false;
+    this.approvedFingerprints.set(serverName, client.fingerprint);
+    return true;
+  }
+
+  revokeServer(serverName: string): boolean {
+    this.approvedFingerprints.delete(serverName);
+    const client = this.clients.get(serverName);
+    if (!client) return false;
+    client.close();
+    return true;
+  }
+
+  getServer(serverName: string): McpServerInfo | undefined {
+    const c = this.clients.get(serverName);
+    if (!c) return undefined;
+    return {
+      name: c.name,
+      eager: Boolean(c.config.eager),
+      connected: c.connected,
+      approved: this.isApproved(c.name),
+      command: c.config.command,
+      args: c.config.args ?? [],
+      cwd: c.cwd,
+      envKeys: Object.keys(c.config.env ?? {}),
+      tools: c.tools,
+    };
+  }
+
   async connectEagerServers(): Promise<void> {
     for (const client of this.clients.values()) {
-      if (client.config.eager) {
+      // Only auto-connect eager servers that have already been explicitly approved
+      if (client.config.eager && this.isApproved(client.name)) {
         try {
           await client.connect();
         } catch {
@@ -232,6 +297,11 @@ export class McpHost {
       name: c.name,
       eager: Boolean(c.config.eager),
       connected: c.connected,
+      approved: this.isApproved(c.name),
+      command: c.config.command,
+      args: c.config.args ?? [],
+      cwd: c.cwd,
+      envKeys: Object.keys(c.config.env ?? {}),
       tools: c.tools,
     }));
   }
@@ -270,5 +340,6 @@ export class McpHost {
       client.close();
     }
     this.clients.clear();
+    this.approvedFingerprints.clear();
   }
 }

@@ -75,4 +75,77 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     expect(host.listServers()[0]?.connected).toBe(true);
     expect(host.listServers()[0]?.tools[0]?.name).toBe("echo_upper");
   });
+
+  it("does not spawn eager MCP servers until approved and stops them on revoke or workspace switch", async () => {
+    const root1 = mkdtempSync(join(tmpdir(), "agy-mcp-eager-1-"));
+    const root2 = mkdtempSync(join(tmpdir(), "agy-mcp-eager-2-"));
+    tempDirs.push(root1, root2);
+    mkdirSync(join(root1, ".agents"), { recursive: true });
+
+    const serverScript = join(root1, "eager-mcp.mjs");
+    writeFileSync(
+      serverScript,
+      `
+      let buf = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\\n")) !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (msg.method === "initialize") {
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: {} } }) + "\\n");
+          } else if (msg.method === "tools/list") {
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping" }] } }) + "\\n");
+          }
+        }
+      });
+      `,
+      "utf8",
+    );
+
+    writeFileSync(
+      join(root1, ".agents", "mcp_config.json"),
+      JSON.stringify({
+        mcpServers: {
+          eagerSrv: { command: process.execPath, args: [serverScript], eager: true, env: { DEMO_KEY: "1" } },
+        },
+      }),
+      "utf8",
+    );
+
+    const host = new McpHost();
+    hosts.push(host);
+    host.configure(root1, join(root1, "no-global"));
+
+    // Untrusted by default: connectEagerServers must NOT spawn it
+    await host.connectEagerServers();
+    let info = host.listServers()[0]!;
+    expect(info.approved).toBe(false);
+    expect(info.connected).toBe(false);
+    expect(info.command).toBe(process.execPath);
+    expect(info.cwd).toBe(root1);
+    expect(info.envKeys).toEqual(["DEMO_KEY"]);
+
+    // Once approved, connectEagerServers connects it
+    expect(host.approveServer("eagerSrv")).toBe(true);
+    await host.connectEagerServers();
+    info = host.listServers()[0]!;
+    expect(info.approved).toBe(true);
+    expect(info.connected).toBe(true);
+
+    // Revoking stops and untrusts it
+    expect(host.revokeServer("eagerSrv")).toBe(true);
+    info = host.listServers()[0]!;
+    expect(info.approved).toBe(false);
+    expect(info.connected).toBe(false);
+
+    // Switching workspaces clears previous workspace servers and approvals
+    host.approveServer("eagerSrv");
+    host.configure(root2, join(root2, "no-global"));
+    expect(host.listServers()).toHaveLength(0);
+  });
 });

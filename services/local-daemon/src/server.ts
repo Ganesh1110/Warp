@@ -302,8 +302,10 @@ export class DaemonServer {
         if (!updated) throw new Error("Project not found");
         return updated;
       }
-      case "project.delete":
+      case "project.delete": {
+        this.mcp.closeAll();
         return { ok: this.db.deleteProject(String(params.projectId)) };
+      }
       case "project.index": {
         const project = this.db.getProject(String(params.projectId));
         if (!project) throw new Error("Project not found");
@@ -595,6 +597,16 @@ export class DaemonServer {
           if (project) this.mcp.configure(project.rootPath);
         }
         return this.mcp.listServers();
+      }
+      case "mcp.approve": {
+        const name = String(params.serverName ?? "");
+        const ok = this.mcp.approveServer(name);
+        return { ok, servers: this.mcp.listServers() };
+      }
+      case "mcp.revoke": {
+        const name = String(params.serverName ?? "");
+        const ok = this.mcp.revokeServer(name);
+        return { ok, servers: this.mcp.listServers() };
       }
       case "subagents.list":
         return this.subagents.list(typeof params.sessionId === "string" ? params.sessionId : undefined);
