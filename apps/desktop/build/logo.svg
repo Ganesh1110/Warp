@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="warp-bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141824" />
+      <stop offset="100%" stop-color="#090B10" />
+    </linearGradient>
+    <linearGradient id="warp-accent" x1="22" y1="28" x2="106" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8" />
+      <stop offset="50%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#E0F2FE" />
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#warp-bg)" />
+  <rect x="1.5" y="1.5" width="125" height="125" rx="26.5" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3" />
+  <path d="M24 36L43 92L64 52L85 92L104 36" stroke="url(#warp-accent)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M43 92L64 52L85 92" stroke="#ffffff" stroke-opacity="0.35" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
