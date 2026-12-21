@@ -190,6 +190,7 @@ rl.on("line", (line) => {
             command: process.execPath,
             args: [serverScript],
             env: { CUSTOM_MCP_FLAG: "ok" },
+            trustLevel: process.platform === "win32" ? "trusted" : "untrusted",
           },
         },
       }),

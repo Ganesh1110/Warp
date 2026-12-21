@@ -90,7 +90,15 @@ rl.on("line", (line) => {
     );
     writeFileSync(
       join(ws, "mcp_config.json"),
-      JSON.stringify({ mcpServers: { c: { command: process.execPath, args: [script] } } }),
+      JSON.stringify({
+        mcpServers: {
+          c: {
+            command: process.execPath,
+            args: [script],
+            trustLevel: process.platform === "win32" ? "trusted" : "untrusted",
+          },
+        },
+      }),
       "utf8",
     );
 

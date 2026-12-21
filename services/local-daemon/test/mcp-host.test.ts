@@ -18,6 +18,8 @@ afterEach(() => {
   }
 });
 
+const TEST_MCP_TRUST = process.platform === "win32" ? "trusted" : "untrusted";
+
 describe("McpHost stdio client & mcp_config.json discovery", () => {
   it("loads mcp_config.json and calls a lazy stdio MCP server tool on demand", async () => {
     const root = mkdtempSync(join(tmpdir(), "agy-mcp-"));
@@ -56,7 +58,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
       join(root, ".agents", "mcp_config.json"),
       JSON.stringify({
         mcpServers: {
-          mock: { command: process.execPath, args: [serverScript], eager: false },
+          mock: { command: process.execPath, args: [serverScript], eager: false, trustLevel: TEST_MCP_TRUST },
         },
       }),
       "utf8",
@@ -117,7 +119,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
       join(root1, ".agents", "mcp_config.json"),
       JSON.stringify({
         mcpServers: {
-          eagerSrv: { command: process.execPath, args: [serverScript], eager: true, env: { DEMO_KEY: "1" } },
+          eagerSrv: { command: process.execPath, args: [serverScript], eager: true, env: { DEMO_KEY: "1" }, trustLevel: TEST_MCP_TRUST },
         },
       }),
       "utf8",
@@ -188,12 +190,12 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
 
     writeFileSync(
       join(wsA, ".agents", "mcp_config.json"),
-      JSON.stringify({ mcpServers: { srvA: { command: process.execPath, args: [serverScriptA], eager: true } } }),
+      JSON.stringify({ mcpServers: { srvA: { command: process.execPath, args: [serverScriptA], eager: true, trustLevel: TEST_MCP_TRUST } } }),
       "utf8",
     );
     writeFileSync(
       join(wsB, ".agents", "mcp_config.json"),
-      JSON.stringify({ mcpServers: { srvB: { command: process.execPath, args: [serverScriptB], eager: true } } }),
+      JSON.stringify({ mcpServers: { srvB: { command: process.execPath, args: [serverScriptB], eager: true, trustLevel: TEST_MCP_TRUST } } }),
       "utf8",
     );
 
@@ -257,7 +259,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     const cfgPath = join(root, ".agents", "mcp_config.json");
     writeFileSync(
       cfgPath,
-      JSON.stringify({ mcpServers: { treeSrv: { command: process.execPath, args: [serverScript], eager: true } } }),
+      JSON.stringify({ mcpServers: { treeSrv: { command: process.execPath, args: [serverScript], eager: true, trustLevel: TEST_MCP_TRUST } } }),
       "utf8",
     );
 
@@ -282,7 +284,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     // Config change while running must close server and invalidate approval
     writeFileSync(
       cfgPath,
-      JSON.stringify({ mcpServers: { treeSrv: { command: process.execPath, args: [serverScript], eager: true, env: { CHANGED: "1" } } } }),
+      JSON.stringify({ mcpServers: { treeSrv: { command: process.execPath, args: [serverScript], eager: true, env: { CHANGED: "1" }, trustLevel: TEST_MCP_TRUST } } }),
       "utf8",
     );
     host.configure(root, join(root, "no-global"));

@@ -59,6 +59,13 @@ rl.on("line", async (line) => {
     try {
       host.configure(ws, join(ws, "no-global"));
       host.approveServer("probe");
+      if (process.platform === "win32") {
+        // Windows intentionally has no OS-level sandbox backend: untrusted MCP servers must fail closed.
+        await expect(host.callTool("probe", "probe", {})).rejects.toThrow(/OS sandbox unavailable/i);
+        expect(existsSync(extTarget)).toBe(false);
+        expect(existsSync(inTarget)).toBe(false);
+        return;
+      }
       const res = (await host.callTool("probe", "probe", {})) as {
         extWriteBlocked: boolean;
         inWriteOk: boolean;
@@ -68,6 +75,14 @@ rl.on("line", async (line) => {
       if (process.platform === "darwin") {
         expect(info?.sandboxed).toBe(true);
         expect(info?.sandboxBackend).toBe("seatbelt");
+        expect(res.extWriteBlocked).toBe(true);
+        expect(existsSync(extTarget)).toBe(false);
+        expect(res.inWriteOk).toBe(true);
+        expect(existsSync(inTarget)).toBe(true);
+        expect(res.netBlocked).toBe(true);
+      } else if (process.platform === "linux") {
+        expect(info?.sandboxed).toBe(true);
+        expect(info?.sandboxBackend).toBe("bwrap");
         expect(res.extWriteBlocked).toBe(true);
         expect(existsSync(extTarget)).toBe(false);
         expect(res.inWriteOk).toBe(true);
