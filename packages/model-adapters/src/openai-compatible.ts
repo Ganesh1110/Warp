@@ -70,12 +70,16 @@ export class OpenAICompatibleProvider extends BaseProvider {
   }
 
   async connect(): Promise<void> {
-    await this.healthCheck();
+    const health = await this.healthCheck();
+    if (!health.ok) throw new Error(`Provider unavailable: ${health.detail ?? "unknown"}`);
   }
 
   async healthCheck(): Promise<{ ok: boolean; detail?: string }> {
     try {
-      const res = await fetch(this.joinUrl("/models"), { headers: this.headers() });
+      const res = await fetch(this.joinUrl("/models"), {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(8_000),
+      });
       return { ok: res.ok, detail: res.ok ? undefined : `HTTP ${res.status}` };
     } catch (error) {
       return { ok: false, detail: error instanceof Error ? error.message : String(error) };
@@ -83,7 +87,10 @@ export class OpenAICompatibleProvider extends BaseProvider {
   }
 
   async listModels(): Promise<ModelDescriptor[]> {
-    const res = await fetch(this.joinUrl("/models"), { headers: this.headers() });
+    const res = await fetch(this.joinUrl("/models"), {
+      headers: this.headers(),
+      signal: AbortSignal.timeout(10_000),
+    });
     if (!res.ok) throw new Error(`Failed to list models: HTTP ${res.status}`);
     const body = (await res.json()) as { data?: { id: string }[] };
     return (body.data ?? []).map((m) => ({
@@ -195,6 +202,11 @@ export class OpenAICompatibleProvider extends BaseProvider {
           usage: toUsage(parsed.usage),
         };
       }
+    }
+    // Flush any accumulated tool calls if the SSE stream ended at EOF without `[DONE]` or `finish_reason`.
+    const trailing = [...toolCallsByIndex.values()].filter((c) => c.name);
+    if (!toolCallsYielded && trailing.length) {
+      yield { delta: "", toolCalls: trailing, finishReason: "tool_calls" };
     }
   }
 

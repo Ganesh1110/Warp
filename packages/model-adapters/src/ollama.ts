@@ -30,7 +30,7 @@ export class OllamaProvider extends BaseProvider {
 
   async healthCheck(): Promise<{ ok: boolean; detail?: string }> {
     try {
-      const res = await fetch(this.joinUrl("/api/tags"));
+      const res = await fetch(this.joinUrl("/api/tags"), { signal: AbortSignal.timeout(8_000) });
       return { ok: res.ok, detail: res.ok ? undefined : `HTTP ${res.status}` };
     } catch (error) {
       return { ok: false, detail: error instanceof Error ? error.message : String(error) };
@@ -38,7 +38,7 @@ export class OllamaProvider extends BaseProvider {
   }
 
   async listModels(): Promise<ModelDescriptor[]> {
-    const res = await fetch(this.joinUrl("/api/tags"));
+    const res = await fetch(this.joinUrl("/api/tags"), { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) throw new Error(`Failed to list Ollama models: HTTP ${res.status}`);
     const body = (await res.json()) as { models?: { name: string }[] };
     return (body.models ?? []).map((m) => ({
@@ -111,6 +111,23 @@ export class OllamaProvider extends BaseProvider {
       const msg: OllamaMessage = { role: m.role, content: m.content };
       if (m.role === "user" && m.images?.length) {
         msg.images = m.images.map((img) => img.dataUrl.replace(/^data:[^;]+;base64,/, ""));
+      }
+      if (m.role === "assistant" && m.toolCalls?.length) {
+        msg.tool_calls = m.toolCalls.map((c) => {
+          let parsedArgs: Record<string, unknown> = {};
+          try {
+            const p = JSON.parse(c.arguments || "{}");
+            if (p && typeof p === "object" && !Array.isArray(p)) {
+              parsedArgs = p as Record<string, unknown>;
+            }
+          } catch {
+            parsedArgs = {};
+          }
+          return { function: { name: c.name, arguments: parsedArgs } };
+        });
+      }
+      if (m.role === "tool" && m.name) {
+        (msg as OllamaMessage & { tool_name?: string }).tool_name = m.name;
       }
       return msg;
     });
