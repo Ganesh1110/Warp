@@ -19,9 +19,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
 
@@ -46,7 +46,7 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: bash
         run: |
-          echo "::notice::Windows currently has no OS-level filesystem/network sandbox backend (backend=none); untrusted/restricted workspaces fail closed."
+          echo "Windows currently has no OS-level filesystem/network sandbox backend (backend=none); untrusted/restricted workspaces fail closed."
 
       - name: Typecheck core packages
         run: npm run typecheck
@@ -68,9 +68,9 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
 
