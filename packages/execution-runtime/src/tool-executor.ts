@@ -10,7 +10,7 @@ import { normalizeToolArguments } from "./argument-normalizer.ts";
 import type { FileTools } from "./file-tools.ts";
 import type { GitManager } from "./git-manager.ts";
 import type { ProcessManager } from "./process-manager.ts";
-import { wrapSandboxedCommand } from "./sandbox.ts";
+import { wrapSandboxedCommand, type WorkspaceTrustLevel } from "./sandbox.ts";
 
 export interface ApprovalContext {
   callId: string;
@@ -28,6 +28,10 @@ export interface SandboxExecutionConfig {
   allowNetwork?: boolean;
   /** When true, fail closed if no OS sandbox backend is available. */
   required?: boolean;
+  trustLevel?: WorkspaceTrustLevel;
+  /** Optional explicit override for testing backend detection. */
+  platform?: NodeJS.Platform;
+  hasBinary?: (path: string) => boolean;
 }
 
 export interface ToolExecutorOptions {
@@ -84,26 +88,36 @@ export class ToolExecutor {
     args: string[];
     sandboxed: boolean;
     backend: "seatbelt" | "bwrap" | "none";
+    trustLevel: WorkspaceTrustLevel;
   } {
     const raw = this.options.sandbox;
-    if (raw === false) {
-      return { command, args, sandboxed: false, backend: "none" };
-    }
     const cfg: SandboxExecutionConfig = typeof raw === "object" && raw ? raw : {};
+    const trustLevel: WorkspaceTrustLevel = cfg.trustLevel ?? "untrusted";
+    const required = cfg.required ?? (trustLevel === "untrusted" || trustLevel === "restricted");
+    if (raw === false) {
+      return { command, args, sandboxed: false, backend: "none", trustLevel: "trusted" };
+    }
     const enabled = cfg.enabled ?? true;
     if (!enabled) {
-      return { command, args, sandboxed: false, backend: "none" };
+      if (required) {
+        throw new Error(
+          `OS sandbox is required for '${trustLevel}' workspace and cannot be disabled.`,
+        );
+      }
+      return { command, args, sandboxed: false, backend: "none", trustLevel };
     }
     const wrapped = wrapSandboxedCommand(command, args, {
       workspaceRoot: this.options.workspaceRoot,
       allowNetwork: cfg.allowNetwork ?? false,
+      platform: cfg.platform,
+      hasBinary: cfg.hasBinary,
     });
-    if (cfg.required && !wrapped.sandboxed) {
+    if (required && !wrapped.sandboxed) {
       throw new Error(
-        `Required OS sandbox unavailable on platform '${process.platform}' (refusing unsandboxed execution).`,
+        `Required OS sandbox unavailable on platform '${cfg.platform ?? process.platform}' for '${trustLevel}' workspace (refusing unsandboxed execution).`,
       );
     }
-    return wrapped;
+    return { ...wrapped, trustLevel };
   }
 
   async execute(call: ToolCall, context: { sessionId: string; workspaceId?: string }): Promise<ToolResult> {
@@ -257,7 +271,12 @@ export class ToolExecutor {
         );
         return {
           status: "completed",
-          data: { ...record, sandboxed: wrapped.sandboxed, sandboxBackend: wrapped.backend },
+          data: {
+            ...record,
+            sandboxed: wrapped.sandboxed,
+            sandboxBackend: wrapped.backend,
+            trustLevel: wrapped.trustLevel,
+          },
           stdout: `Started process ${record.processId}`,
         };
       }
@@ -361,7 +380,12 @@ export class ToolExecutor {
       exitCode: finalRecord.exitCode ?? undefined,
       stdout,
       stderr,
-      data: { ...finalRecord, sandboxed: wrapped.sandboxed, sandboxBackend: wrapped.backend },
+      data: {
+        ...finalRecord,
+        sandboxed: wrapped.sandboxed,
+        sandboxBackend: wrapped.backend,
+        trustLevel: wrapped.trustLevel,
+      },
     };
   }
 }

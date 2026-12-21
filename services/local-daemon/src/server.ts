@@ -437,10 +437,19 @@ export class DaemonServer {
         const isWin = process.platform === "win32";
         const shell = isWin ? "cmd.exe" : "/bin/sh";
         const shellArgs = isWin ? ["/c", cmdLine] : ["-c", cmdLine];
+        const trustLevel =
+          params.trustLevel === "trusted" || params.trustLevel === "restricted"
+            ? params.trustLevel
+            : "untrusted";
         const wrapped = wrapSandboxedCommand(shell, shellArgs, {
           workspaceRoot: project.rootPath,
           allowNetwork: false,
         });
+        if ((trustLevel === "untrusted" || trustLevel === "restricted") && !wrapped.sandboxed) {
+          throw new Error(
+            `Required OS sandbox unavailable on platform '${process.platform}' for '${trustLevel}' workspace.`,
+          );
+        }
         const info = this.userProcesses.start(
           {
             command: wrapped.command,
@@ -453,7 +462,7 @@ export class DaemonServer {
             timeoutMs: 5 * 60 * 1000,
           },
         );
-        return { ...info, sandboxed: wrapped.sandboxed, sandboxBackend: wrapped.backend };
+        return { ...info, sandboxed: wrapped.sandboxed, sandboxBackend: wrapped.backend, trustLevel };
       }
       case "terminal.input": {
         this.userProcesses.input(String(params.processId), String(params.input ?? ""));

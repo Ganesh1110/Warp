@@ -20,6 +20,7 @@ export interface ExecutionRuntimeOptions {
   workspaceId: string;
   policy?: Partial<PermissionPolicy>;
   approval?: ApprovalHandler;
+  sandbox?: boolean | import("./tool-executor.ts").SandboxExecutionConfig;
   onOutput?: (sessionId: string, processId: string, output: import("./pty.ts").PtyOutput) => void;
 }
 
@@ -45,6 +46,7 @@ export function createExecutionRuntime(options: ExecutionRuntimeOptions): Execut
     processManager,
     policy: options.policy,
     approval: options.approval,
+    sandbox: options.sandbox,
   });
   return { fileTools, gitManager, processManager, executor };
 }
