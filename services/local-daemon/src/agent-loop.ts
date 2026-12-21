@@ -396,6 +396,46 @@ function systemPrompt(
   return sections.join("\n\n");
 }
 
+export function detectRepetitiveTail(text: string): boolean {
+  if (text.length < 120) return false;
+  const windowText = text.length > 2000 ? text.slice(-2000) : text;
+  const len = windowText.length;
+
+  // 1. Exact character-block repeat: period in [32, 480], repeated 3 consecutive times at tail.
+  const maxPeriod = Math.min(480, Math.floor(len / 3));
+  for (let period = 32; period <= maxPeriod; period += 1) {
+    const tail = windowText.slice(len - period);
+    const prev1 = windowText.slice(len - period * 2, len - period);
+    if (tail !== prev1) continue;
+    const prev2 = windowText.slice(len - period * 3, len - period * 2);
+    if (tail === prev2) return true;
+  }
+
+  // 2. Normalized line/paragraph cycle: last 1..6 non-empty trimmed lines repeated 3 consecutive times.
+  const nonEmptyLines = windowText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const maxCycleLines = Math.min(6, Math.floor(nonEmptyLines.length / 3));
+  for (let cycle = 1; cycle <= maxCycleLines; cycle += 1) {
+    let matches = true;
+    for (let i = 0; i < cycle; i += 1) {
+      const a = nonEmptyLines[nonEmptyLines.length - 1 - i];
+      const b = nonEmptyLines[nonEmptyLines.length - 1 - i - cycle];
+      const c = nonEmptyLines[nonEmptyLines.length - 1 - i - cycle * 2];
+      if (a !== b || b !== c) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      const cycleText = nonEmptyLines.slice(-cycle).join("\n");
+      if (cycleText.length >= 24) return true;
+    }
+  }
+  return false;
+}
+
 export class AgentLoop {
   private readonly sessions = new Map<string, SessionState>();
   private readonly snapshots: SnapshotManager;
@@ -865,21 +905,7 @@ export class AgentLoop {
   }
 
   private isRepetitiveTail(text: string): boolean {
-    if (text.length < 360) return false;
-    const tail = text.slice(-120);
-    const prev1 = text.slice(-240, -120);
-    const prev2 = text.slice(-360, -240);
-    if (tail === prev1 && prev1 === prev2) return true;
-    // Also catch shorter 40-char repeating lines
-    const sTail = text.slice(-50);
-    let count = 0;
-    let pos = text.length - 50;
-    while (pos >= 0 && text.slice(pos, pos + 50) === sTail) {
-      count += 1;
-      pos -= 50;
-      if (count >= 4) return true;
-    }
-    return false;
+    return detectRepetitiveTail(text);
   }
 
   private isRetryableModelError(error: unknown): boolean {
@@ -997,6 +1023,11 @@ export class AgentLoop {
           emitted = true;
           this.deps.emit({ event: "agent.output.delta", sessionId: session.id, text: chunk.delta });
           if (this.isRepetitiveTail(content)) {
+            this.deps.emit({
+              event: "agent.thought",
+              sessionId: session.id,
+              text: "[loop guard] Detected repetitive model output; aborted stream early.",
+            });
             turnAbort.abort();
             break;
           }

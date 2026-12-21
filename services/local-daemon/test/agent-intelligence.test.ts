@@ -9,7 +9,7 @@ vi.mock("node:sqlite", async () => {
   return createRequire(import.meta.url)("node:sqlite");
 });
 
-import { AgentLoop } from "../src/agent-loop.ts";
+import { AgentLoop, detectRepetitiveTail } from "../src/agent-loop.ts";
 import { Database } from "../src/db.ts";
 import { WorkspaceManager } from "../src/workspace-manager.ts";
 
@@ -241,5 +241,24 @@ describe("M2-4: Parallel read-only tools, non-sticky fallback & durable plans", 
       { description: "Apply patch", status: "done", position: 1 },
     ]);
     reopened.close();
+  });
+
+  it("detects variable-period and paragraph-cycle model repetition loops without false positives", () => {
+    const loopBlock = [
+      "Wait, I'll just use apply_patch to add the imports.",
+      "",
+      "Then I'll use apply_patch to add the endpoint.",
+      "",
+      "Actually, I'll just use write_file to replace the whole file.",
+      "",
+      "I'll do that now.",
+      "",
+    ].join("\n");
+    expect(detectRepetitiveTail(loopBlock.repeat(3))).toBe(true);
+    expect(
+      detectRepetitiveTail(
+        "Here is a concise summary of the change.\nWe updated the endpoint, added validation, and verified tests pass.",
+      ),
+    ).toBe(false);
   });
 });
