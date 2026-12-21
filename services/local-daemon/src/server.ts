@@ -660,6 +660,7 @@ export class DaemonServer {
           session: this.db.getSession(id),
           messages: this.db.listMessages(id),
           toolCalls: this.db.listToolCalls(id),
+          plan: this.db.getSessionPlan(id),
         };
       }
       case "session.delete":

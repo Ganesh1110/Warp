@@ -29,6 +29,22 @@ export interface MessageRow {
   created_at: number;
 }
 
+export interface TaskRow {
+  id: string;
+  session_id: string;
+  title: string;
+  status: string;
+  created_at: number;
+}
+
+export interface TodoRow {
+  id: string;
+  task_id: string;
+  description: string;
+  status: string;
+  position: number;
+}
+
 const DEFAULT_SCHEMA_PATH = fileURLToPath(new URL("../../../database/schema.sql", import.meta.url));
 const SCHEMA_PATH = process.env.CODE_AGENT_SCHEMA_PATH || DEFAULT_SCHEMA_PATH;
 
@@ -228,6 +244,64 @@ export class Database {
     return this.db
       .prepare(`SELECT * FROM tool_calls WHERE session_id = ? ORDER BY created_at ASC`)
       .all(sessionId) as unknown as ToolCallRow[];
+  }
+
+  saveSessionPlan(
+    sessionId: string,
+    steps: { title: string; status: string }[],
+    title = "Execution Plan",
+  ): { task: TaskRow; todos: TodoRow[] } {
+    const deriveStatus = (): string => {
+      if (steps.length === 0) return "pending";
+      if (steps.some((s) => s.status === "failed")) return "failed";
+      if (steps.every((s) => s.status === "done" || s.status === "skipped")) return "completed";
+      if (steps.some((s) => s.status === "in_progress")) return "running";
+      return "pending";
+    };
+    const taskStatus = deriveStatus();
+    const ts = this.now();
+    this.db.exec("BEGIN");
+    try {
+      const existing = this.db
+        .prepare(`SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`)
+        .get(sessionId) as unknown as TaskRow | undefined;
+      let task: TaskRow;
+      if (existing) {
+        this.db.prepare(`UPDATE tasks SET title = ?, status = ? WHERE id = ?`).run(title, taskStatus, existing.id);
+        this.db.prepare(`DELETE FROM todos WHERE task_id = ?`).run(existing.id);
+        task = { ...existing, title, status: taskStatus };
+      } else {
+        const id = randomUUID();
+        this.db
+          .prepare(`INSERT INTO tasks (id, session_id, title, status, created_at) VALUES (?, ?, ?, ?, ?)`)
+          .run(id, sessionId, title, taskStatus, ts);
+        task = { id, session_id: sessionId, title, status: taskStatus, created_at: ts };
+      }
+      const insertTodo = this.db.prepare(
+        `INSERT INTO todos (id, task_id, description, status, position) VALUES (?, ?, ?, ?, ?)`,
+      );
+      const todos: TodoRow[] = steps.map((step, index) => {
+        const todoId = randomUUID();
+        insertTodo.run(todoId, task.id, step.title, step.status, index);
+        return { id: todoId, task_id: task.id, description: step.title, status: step.status, position: index };
+      });
+      this.db.exec("COMMIT");
+      return { task, todos };
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  getSessionPlan(sessionId: string): { task: TaskRow; todos: TodoRow[] } | null {
+    const task = this.db
+      .prepare(`SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`)
+      .get(sessionId) as unknown as TaskRow | undefined;
+    if (!task) return null;
+    const todos = this.db
+      .prepare(`SELECT * FROM todos WHERE task_id = ? ORDER BY position ASC`)
+      .all(task.id) as unknown as TodoRow[];
+    return { task, todos };
   }
 
   createCheckpoint(input: { workspaceId: string; gitRef: string; label?: string }): CheckpointRow {

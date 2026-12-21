@@ -287,6 +287,17 @@ const MODEL_TOOLS = [
   BROWSER_VERIFY_TOOL_DEF,
 ];
 
+const PARALLEL_READ_ONLY_TOOLS = new Set([
+  "list_files",
+  "read_file",
+  "search_code",
+  "git_status",
+  "git_diff",
+  "repo_map",
+  "get_diagnostics",
+  "load_skill",
+]);
+
 const PLAN_MODE_TOOL_NAMES = new Set([
   "list_files",
   "read_file",
@@ -722,7 +733,26 @@ export class AgentLoop {
           return;
         }
 
-        for (const call of response.toolCalls) {
+        const recordToolResult = (call: ModelToolCall, result: { status: string; [key: string]: unknown }) => {
+          if (result.status !== "completed") batchFailed = true;
+          const serialized = JSON.stringify(result);
+          session.messages.push({
+            role: "tool",
+            content: serialized,
+            toolCallId: call.id,
+            name: call.name,
+          });
+          this.deps.db.appendMessage({
+            sessionId: session.id,
+            role: "tool",
+            content: serialized,
+            toolCallId: call.id,
+            name: call.name,
+          });
+        };
+
+        let callIdx = 0;
+        while (callIdx < response.toolCalls.length) {
           if ((session.status as SessionState["status"]) === "cancelled" || session.abort.signal.aborted) break;
           if (Date.now() > deadlineAt) {
             this.finish(
@@ -732,21 +762,26 @@ export class AgentLoop {
             );
             return;
           }
-          const result = await this.executeTool(session, call);
-          if (result.status !== "completed") batchFailed = true;
-          session.messages.push({
-            role: "tool",
-            content: JSON.stringify(result),
-            toolCallId: call.id,
-            name: call.name,
-          });
-          this.deps.db.appendMessage({
-            sessionId: session.id,
-            role: "tool",
-            content: JSON.stringify(result),
-            toolCallId: call.id,
-            name: call.name,
-          });
+          const current = response.toolCalls[callIdx];
+          if (PARALLEL_READ_ONLY_TOOLS.has(current.name)) {
+            let endIdx = callIdx + 1;
+            while (
+              endIdx < response.toolCalls.length &&
+              PARALLEL_READ_ONLY_TOOLS.has(response.toolCalls[endIdx].name)
+            ) {
+              endIdx += 1;
+            }
+            const batch = response.toolCalls.slice(callIdx, endIdx);
+            const results = await Promise.all(batch.map((c) => this.executeTool(session, c)));
+            for (let i = 0; i < batch.length; i += 1) {
+              recordToolResult(batch[i], results[i]);
+            }
+            callIdx = endIdx;
+          } else {
+            const result = await this.executeTool(session, current);
+            recordToolResult(current, result);
+            callIdx += 1;
+          }
         }
         lastBatchFailed = batchFailed;
         if (identicalBatchCount >= 2) {
@@ -836,6 +871,7 @@ export class AgentLoop {
   private async invokeTurnWithRetries(
     provider: ModelProvider,
     session: SessionState,
+    model = session.model,
   ): Promise<{ content: string; toolCalls: ModelToolCall[]; usageTokens?: number }> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= session.maxRetries; attempt += 1) {
@@ -843,7 +879,7 @@ export class AgentLoop {
         throw new Error("Task cancelled");
       }
       try {
-        return await this.streamModelTurn(provider, session);
+        return await this.streamModelTurn(provider, session, model);
       } catch (err) {
         lastError = err;
         const partialEmitted = Boolean((err as { partialEmitted?: boolean })?.partialEmitted);
@@ -874,7 +910,7 @@ export class AgentLoop {
     session: SessionState,
   ): Promise<{ content: string; toolCalls: ModelToolCall[]; usageTokens?: number }> {
     try {
-      return await this.invokeTurnWithRetries(primaryProvider, session);
+      return await this.invokeTurnWithRetries(primaryProvider, session, session.model);
     } catch (primaryErr) {
       const partialEmitted = Boolean((primaryErr as { partialEmitted?: boolean })?.partialEmitted);
       if (partialEmitted || session.abort.signal.aborted || session.status === "cancelled") {
@@ -891,12 +927,10 @@ export class AgentLoop {
         this.deps.emit({
           event: "agent.thought",
           sessionId: session.id,
-          text: `[fallback] Switching from ${failedTarget} to ${fb.providerId}/${fb.model} (${reason})`,
+          text: `[fallback] Using ${fb.providerId}/${fb.model} for this turn after ${failedTarget} failed (${reason})`,
         });
-        session.providerId = fb.providerId;
-        session.model = fb.model;
         try {
-          return await this.invokeTurnWithRetries(fbProvider, session);
+          return await this.invokeTurnWithRetries(fbProvider, session, fb.model);
         } catch (fbErr) {
           const fbPartial = Boolean((fbErr as { partialEmitted?: boolean })?.partialEmitted);
           if (fbPartial || session.abort.signal.aborted || (session.status as SessionState["status"]) === "cancelled") {
@@ -912,6 +946,7 @@ export class AgentLoop {
   private async streamModelTurn(
     provider: ModelProvider,
     session: SessionState,
+    model = session.model,
   ): Promise<{ content: string; toolCalls: ModelToolCall[]; usageTokens?: number }> {
     let content = "";
     const toolCalls: ModelToolCall[] = [];
@@ -928,7 +963,7 @@ export class AgentLoop {
 
     try {
       for await (const chunk of provider.stream(session.messages, {
-        model: session.model,
+        model,
         tools: toolsForMode(session.mode),
         maxOutputTokens: 4096,
         signal: turnAbort.signal,
@@ -970,7 +1005,7 @@ export class AgentLoop {
       }
       try {
         const fallback = await provider.chat(session.messages, {
-          model: session.model,
+          model,
           tools: toolsForMode(session.mode),
           maxOutputTokens: 4096,
           signal: turnAbort.signal,
@@ -1061,6 +1096,9 @@ export class AgentLoop {
         .map((s) => AgentStep.safeParse(s))
         .filter((r) => r.success)
         .map((r) => r.data);
+      if (steps.length > 0) {
+        this.deps.db.saveSessionPlan(session.id, steps);
+      }
       this.deps.emit({ event: "agent.steps", sessionId: session.id, steps });
       return { callId: call.id, tool: "update_steps", status: "completed" as const, steps, durationMs: 0 };
     }
