@@ -1,9 +1,14 @@
-import { existsSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+
+export type WorkspaceTrustLevel = "trusted" | "untrusted" | "restricted";
 
 export interface SandboxOptions {
   workspaceRoot: string;
   allowNetwork?: boolean;
+  /** Additional sensitive filesystem paths to deny reading inside the sandbox. */
+  denyReadPaths?: string[];
   platform?: NodeJS.Platform;
   hasBinary?: (path: string) => boolean;
 }
@@ -15,14 +20,56 @@ export interface SandboxedCommand {
   backend: "seatbelt" | "bwrap" | "none";
 }
 
-function buildSeatbeltProfile(workspaceRoot: string, allowNetwork: boolean): string {
-  const absRoot = resolve(workspaceRoot);
-  let realRoot = absRoot;
+const SENSITIVE_HOME_SUBPATHS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".config/gcloud",
+  ".config/gh",
+  ".kube",
+  ".docker",
+  ".netrc",
+  ".npmrc",
+  ".pypirc",
+  ".git-credentials",
+  "Library/Keychains",
+  "Library/Application Support/Google/Chrome",
+  "Library/Application Support/Code",
+  ".local/share/keyrings",
+  ".mozilla",
+];
+
+function safeRealpath(target: string): string {
+  const abs = resolve(target);
   try {
-    realRoot = realpathSync(absRoot);
+    return realpathSync(abs);
   } catch {
-    // Use resolved path when directory does not exist yet
+    return abs;
   }
+}
+
+export function getSensitiveReadPaths(extra: string[] = []): string[] {
+  const home = homedir();
+  const candidates = [
+    ...SENSITIVE_HOME_SUBPATHS.map((sub) => join(home, sub)),
+    ...extra,
+  ];
+  const expanded = new Set<string>();
+  for (const p of candidates) {
+    const abs = resolve(p);
+    expanded.add(abs);
+    expanded.add(safeRealpath(abs));
+  }
+  return Array.from(expanded);
+}
+
+function buildSeatbeltProfile(
+  workspaceRoot: string,
+  allowNetwork: boolean,
+  denyReadPaths: string[],
+): string {
+  const absRoot = resolve(workspaceRoot);
+  const realRoot = safeRealpath(absRoot);
   const esc = (p: string) => p.replace(/"/g, '\\"');
   const writableRoots = Array.from(new Set([absRoot, realRoot, "/tmp", "/private/tmp", "/dev"]));
   const lines = [
@@ -31,6 +78,10 @@ function buildSeatbeltProfile(workspaceRoot: string, allowNetwork: boolean): str
     '(deny file-write* (subpath "/"))',
     `(allow file-write* ${writableRoots.map((p) => `(subpath "${esc(p)}")`).join(" ")})`,
   ];
+  const sensitive = getSensitiveReadPaths(denyReadPaths);
+  if (sensitive.length > 0) {
+    lines.push(`(deny file-read* ${sensitive.map((p) => `(subpath "${esc(p)}")`).join(" ")})`);
+  }
   if (!allowNetwork) {
     lines.push("(deny network*)");
   }
@@ -39,8 +90,9 @@ function buildSeatbeltProfile(workspaceRoot: string, allowNetwork: boolean): str
 
 /**
  * Wrap a command in an OS-level sandbox (macOS `sandbox-exec` or Linux `bwrap`)
- * when available, restricting filesystem writes to the workspace and `/tmp`
- * and blocking network access unless `allowNetwork` is true.
+ * when available, restricting filesystem writes to the workspace and `/tmp`,
+ * denying reads of sensitive credential directories, and blocking network
+ * access unless `allowNetwork` is true.
  */
 export function wrapSandboxedCommand(
   command: string,
@@ -50,9 +102,10 @@ export function wrapSandboxedCommand(
   const platform = options.platform ?? process.platform;
   const allowNetwork = options.allowNetwork ?? false;
   const hasBinary = options.hasBinary ?? ((p: string) => existsSync(p));
+  const denyReadPaths = options.denyReadPaths ?? [];
 
   if (platform === "darwin" && hasBinary("/usr/bin/sandbox-exec")) {
-    const profile = buildSeatbeltProfile(options.workspaceRoot, allowNetwork);
+    const profile = buildSeatbeltProfile(options.workspaceRoot, allowNetwork, denyReadPaths);
     return {
       command: "/usr/bin/sandbox-exec",
       args: ["-p", profile, command, ...args],
@@ -74,10 +127,23 @@ export function wrapSandboxedCommand(
       "/tmp",
       "--dev",
       "/dev",
-      ...(allowNetwork ? [] : ["--unshare-net"]),
-      command,
-      ...args,
     ];
+    for (const sensitive of getSensitiveReadPaths(denyReadPaths)) {
+      if (!existsSync(sensitive)) continue;
+      try {
+        if (statSync(sensitive).isDirectory()) {
+          bwrapArgs.push("--tmpfs", sensitive);
+        } else {
+          bwrapArgs.push("--ro-bind", "/dev/null", sensitive);
+        }
+      } catch {
+        // Skip unreadable stat
+      }
+    }
+    if (!allowNetwork) {
+      bwrapArgs.push("--unshare-net");
+    }
+    bwrapArgs.push(command, ...args);
     return {
       command: "/usr/bin/bwrap",
       args: bwrapArgs,
