@@ -313,6 +313,17 @@ export class McpHost {
   private readonly clients = new Map<string, StdioMcpClient>();
   private readonly approvedFingerprints = new Map<string, string>();
   private configuredWorkspace = "";
+  private readonly pendingExits = new Set<Promise<void>>();
+
+  private closeAndTrack(client: StdioMcpClient): void {
+    const p = client
+      .closeAsync(2000)
+      .catch(() => {})
+      .finally(() => {
+        this.pendingExits.delete(p);
+      });
+    this.pendingExits.add(p);
+  }
 
   configure(workspacePath: string, globalConfigDir?: string): void {
     const canonical = canonicalizeWorkspacePath(workspacePath);
@@ -326,7 +337,7 @@ export class McpHost {
     for (const [name, client] of this.clients) {
       const nextCfg = configs[name];
       if (!nextCfg || configFingerprint(nextCfg, canonical) !== client.fingerprint) {
-        client.close();
+        this.closeAndTrack(client);
         this.clients.delete(name);
         this.approvedFingerprints.delete(name);
       }
@@ -355,7 +366,7 @@ export class McpHost {
     this.approvedFingerprints.delete(serverName);
     const client = this.clients.get(serverName);
     if (!client) return false;
-    client.close();
+    this.closeAndTrack(client);
     return true;
   }
 
@@ -446,7 +457,7 @@ export class McpHost {
 
   closeAll(): void {
     for (const client of this.clients.values()) {
-      client.close();
+      this.closeAndTrack(client);
     }
     this.clients.clear();
     this.approvedFingerprints.clear();
@@ -463,6 +474,9 @@ export class McpHost {
       } catch (err) {
         errors.push(err instanceof Error ? err.message : String(err));
       }
+    }
+    if (this.pendingExits.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingExits));
     }
     return errors;
   }
