@@ -37,12 +37,107 @@ export interface PtySpawner {
   spawn(options: PtySpawnOptions): PtyHandle;
 }
 
+const ALLOWED_ENV_EXACT = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TERM",
+  "COLORTERM",
+  "LANG",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "PWD",
+  "OLDPWD",
+  "SHLVL",
+  "NODE_ENV",
+  "FORCE_COLOR",
+  "NO_COLOR",
+  "CI",
+  "EDITOR",
+  "VISUAL",
+  "PAGER",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PROGRAMDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "PATHEXT",
+  "NUMBER_OF_PROCESSORS",
+  "PROCESSOR_ARCHITECTURE",
+  "OS",
+  "COMPUTERNAME",
+  "USERNAME",
+  "CARGO_HOME",
+  "RUSTUP_HOME",
+  "GOPATH",
+  "GOROOT",
+  "VIRTUAL_ENV",
+  "PYTHONUNBUFFERED",
+  "PYTHONDONTWRITEBYTECODE",
+  "JAVA_HOME",
+  "ANDROID_HOME",
+  "ANDROID_SDK_ROOT",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+]);
+
+const ALLOWED_ENV_PREFIXES = ["LC_", "XDG_", "NVM_", "FNM_", "VOLTA_", "ASDF_", "CONDA_"];
+
+const BLOCKED_INHERITED_ENV_PATTERNS = [
+  /^CODE_AGENT_SECRET_/i,
+  /^CODE_AGENT_TOKEN$/i,
+  /(_API_KEY|_SECRET|_PASSWORD|_CREDENTIALS)$/i,
+  /^(OPENAI_|ANTHROPIC_|GEMINI_|GOOGLE_API|NVIDIA_|GROQ_|HF_|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN)/i,
+  /^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$/i,
+];
+
+function isAllowedInheritedEnvKey(key: string): boolean {
+  if (BLOCKED_INHERITED_ENV_PATTERNS.some((re) => re.test(key))) return false;
+  const upper = key.toUpperCase();
+  if (ALLOWED_ENV_EXACT.has(upper)) return true;
+  return ALLOWED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
+
+/**
+ * Build a sanitized environment for spawned child processes (terminals, agent
+ * commands, subagents, MCP servers) using an explicit allowlist of safe OS and
+ * toolchain variables. Stored daemon secrets and tokens are never inherited.
+ */
+export function buildSanitizedEnv(
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+  overrides?: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (typeof value === "string" && isAllowedInheritedEnvKey(key)) {
+      out[key] = value;
+    }
+  }
+  if (overrides) {
+    for (const [key, value] of Object.entries(overrides)) {
+      if (typeof value !== "string") continue;
+      if (/^CODE_AGENT_SECRET_/i.test(key) || /^CODE_AGENT_TOKEN$/i.test(key)) continue;
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 export class ChildProcessSpawner implements PtySpawner {
   spawn(options: PtySpawnOptions): PtyHandle {
     const isWin = process.platform === "win32";
     const child: ChildProcessWithoutNullStreams = spawn(options.command, options.args, {
       cwd: options.cwd,
-      env: { ...process.env, ...options.env },
+      env: buildSanitizedEnv(process.env, options.env),
       shell: options.shell ?? false,
       detached: !isWin,
     }) as ChildProcessWithoutNullStreams;
@@ -161,7 +256,7 @@ export class NodePtySpawner implements PtySpawner {
       cols: 120,
       rows: 36,
       cwd: options.cwd,
-      env: { ...process.env, ...options.env } as Record<string, string>,
+      env: buildSanitizedEnv(process.env, options.env),
     });
 
     let sequence = 0;

@@ -1,7 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from "node:http";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import type { ProviderConfig } from "@code-agent/agent-contracts";
 import { ProviderRegistry } from "@code-agent/model-adapters";
@@ -14,6 +13,7 @@ import { WorkspaceManager } from "./workspace-manager.ts";
 import { AgentLoop } from "./agent-loop.ts";
 import { HybridRetriever, ProjectIndexer } from "./project-intelligence.ts";
 import { generateRepoMap } from "./repo-map.ts";
+import { SecretStore, type SecretBackend } from "./secret-store.ts";
 import { SnapshotManager } from "./snapshot-manager.ts";
 import { SubagentManager } from "./subagent-manager.ts";
 
@@ -23,6 +23,7 @@ export interface ServerOptions {
   dbPath?: string;
   token?: string;
   authDisabled?: boolean;
+  secretBackend?: SecretBackend;
   log?: (message: string) => void;
 }
 
@@ -47,8 +48,7 @@ export class DaemonServer {
   private readonly subagents = new SubagentManager();
   private readonly userProcesses: ProcessManager;
   private readonly startedAt = Date.now();
-  private readonly secretsPath: string | null;
-  private readonly localSecrets = new Map<string, string>();
+  private readonly secretStore: SecretStore;
   readonly token: string;
   private readonly authDisabled: boolean;
   private readonly port: number;
@@ -63,8 +63,11 @@ export class DaemonServer {
     this.log = options.log ?? ((m) => console.log(`[daemon] ${m}`));
 
     const dbPath = options.dbPath ?? process.env.CODE_AGENT_DB ?? ":memory:";
-    this.secretsPath = dbPath !== ":memory:" ? join(dirname(dbPath), "secrets.json") : null;
-    this.loadLocalSecrets();
+    this.secretStore = new SecretStore({
+      dataDir: dbPath !== ":memory:" ? dirname(dbPath) : null,
+      backend: options.secretBackend,
+      log: this.log,
+    });
     this.db = new Database(dbPath);
     this.indexer = new ProjectIndexer(this.db);
     this.retriever = new HybridRetriever(this.db);
@@ -126,39 +129,12 @@ export class DaemonServer {
     this.db.close();
   }
 
-  private loadLocalSecrets(): void {
-    if (!this.secretsPath || !existsSync(this.secretsPath)) return;
-    try {
-      const parsed = JSON.parse(readFileSync(this.secretsPath, "utf8")) as Record<string, string>;
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === "string" && v) this.localSecrets.set(k, v);
-      }
-    } catch {
-      // Ignore malformed local secrets file
-    }
-  }
-
   private saveLocalSecret(keyName: string, value: string): void {
-    this.localSecrets.set(keyName, value);
-    process.env[keyName] = value;
-    if (!this.secretsPath) return;
-    try {
-      mkdirSync(dirname(this.secretsPath), { recursive: true });
-      const obj = Object.fromEntries(this.localSecrets.entries());
-      writeFileSync(this.secretsPath, JSON.stringify(obj, null, 2), { mode: 0o600 });
-    } catch {
-      // Non-fatal
-    }
+    this.secretStore.set(keyName, value);
   }
 
   private resolveSecret(ref: string): string | undefined {
-    if (ref.startsWith("env:")) return process.env[ref.slice(4)];
-    if (ref.startsWith("secure-store:")) {
-      const name = ref.slice("secure-store:".length).replace(/[^a-zA-Z0-9]/g, "_").toUpperCase();
-      const envKey = `CODE_AGENT_SECRET_${name}`;
-      return process.env[envKey] ?? this.localSecrets.get(envKey);
-    }
-    return process.env[ref] ?? this.localSecrets.get(ref);
+    return this.secretStore.resolve(ref);
   }
 
   private authorized(req: IncomingMessage): boolean {

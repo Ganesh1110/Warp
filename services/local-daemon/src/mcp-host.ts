@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
+import { buildSanitizedEnv } from "@code-agent/execution-runtime";
 import { collectAncestorDirs } from "./customizations.ts";
 
 export interface McpServerConfig {
@@ -62,7 +63,7 @@ class StdioMcpClient {
       cwd: this.cwd || undefined,
       detached: !isWin,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, ...(this.config.env ?? {}) },
+      env: buildSanitizedEnv(process.env, this.config.env),
     });
 
     this.proc.stdout.setEncoding("utf8");
