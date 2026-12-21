@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitManager } from "@code-agent/execution-runtime";
@@ -62,23 +62,36 @@ describe("SnapshotManager undo/redo", () => {
     execFileSync("git", ["commit", "-m", "init"], { cwd: repo });
 
     const outsideSecret = join(outside, "secret.txt");
+    const danglingTarget = join(outside, "created-via-dangling.txt");
     writeFileSync(outsideSecret, "DO_NOT_LEAK", "utf8");
+    let symlinksSupported = true;
     try {
       symlinkSync(outsideSecret, join(repo, "leak-link.txt"));
+      symlinkSync(danglingTarget, join(repo, "dangling-link.txt"));
+      symlinkSync(outside, join(repo, "linked-dir"));
     } catch {
       // Symlinks may require elevated privileges on Windows.
+      symlinksSupported = false;
     }
 
     const gm = new GitManager(repo);
     const [cp1, cp2] = await Promise.all([gm.createCheckpoint("c1"), gm.createCheckpoint("c2")]);
     expect(cp1.ref).not.toBe(cp2.ref);
     expect(cp1.untrackedFiles["leak-link.txt"]).toBeUndefined();
+    expect(cp1.untrackedFiles["dangling-link.txt"]).toBeUndefined();
 
-    // Even if a malicious snapshot payload tries to escape or target a symlink, restore must skip it
+    // Even if a malicious snapshot payload tries to escape, target a dangling symlink,
+    // or write inside a symlinked parent directory, restore must skip it.
     await gm.restoreCheckpoint(cp1.ref, {
       "../escape.txt": Buffer.from("pwned").toString("base64"),
       "leak-link.txt": Buffer.from("overwritten").toString("base64"),
+      "dangling-link.txt": Buffer.from("dangling-pwn").toString("base64"),
+      "linked-dir/parent-pwn.txt": Buffer.from("parent-pwn").toString("base64"),
     });
     expect(readFileSync(outsideSecret, "utf8")).toBe("DO_NOT_LEAK");
+    if (symlinksSupported) {
+      expect(existsSync(danglingTarget)).toBe(false);
+      expect(existsSync(join(outside, "parent-pwn.txt"))).toBe(false);
+    }
   });
 });

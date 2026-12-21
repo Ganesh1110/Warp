@@ -1,6 +1,17 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
@@ -103,21 +114,34 @@ export class GitManager {
     const candidate = resolve(canonicalRoot, rel);
     if (!candidate.startsWith(rootPrefix)) return null;
 
-    // Reject symlinks anywhere along the target path or its existing ancestors
+    // Call lstatSync directly (not existsSync) so dangling symlinks are detected and rejected.
     let cursor = candidate;
     while (cursor.length > canonicalRoot.length && cursor.startsWith(rootPrefix)) {
-      if (existsSync(cursor)) {
-        try {
-          if (lstatSync(cursor).isSymbolicLink()) return null;
-        } catch {
-          return null;
-        }
+      try {
+        if (lstatSync(cursor).isSymbolicLink()) return null;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== "ENOENT") return null;
       }
       const parent = dirname(cursor);
       if (parent === cursor) break;
       cursor = parent;
     }
     return candidate;
+  }
+
+  private safeWriteFile(fullPath: string, data: Buffer): void {
+    const noFollow = constants.O_NOFOLLOW ?? 0;
+    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | noFollow;
+    const fd = openSync(fullPath, flags, 0o666);
+    try {
+      let offset = 0;
+      while (offset < data.length) {
+        offset += writeSync(fd, data, offset, data.length - offset);
+      }
+    } finally {
+      closeSync(fd);
+    }
   }
 
   async captureUntrackedContents(maxBytesPerFile = 512 * 1024): Promise<Record<string, string>> {
@@ -170,9 +194,16 @@ export class GitManager {
         const full = this.resolveSafeUntrackedPath(rel);
         if (!full) continue;
         mkdirSync(dirname(full), { recursive: true });
-        // Re-check after mkdirSync in case an ancestor is a symlink
-        if (!this.resolveSafeUntrackedPath(rel)) continue;
-        writeFileSync(full, Buffer.from(base64, "base64"));
+        // Re-check after mkdirSync and write with O_NOFOLLOW to avoid symlink races
+        const verified = this.resolveSafeUntrackedPath(rel);
+        if (!verified) continue;
+        try {
+          this.safeWriteFile(verified, Buffer.from(base64, "base64"));
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code === "ELOOP") continue;
+          throw err;
+        }
       }
     }
   }
