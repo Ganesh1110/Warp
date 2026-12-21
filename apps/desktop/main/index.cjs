@@ -146,8 +146,45 @@ function stopBundledDaemon() {
   }
 }
 
+function stopBundledDaemonAsync(timeoutMs = 3000) {
+  if (!daemonProcess) return Promise.resolve();
+  const proc = daemonProcess;
+  daemonProcess = null;
+  if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(forceTimer);
+      clearTimeout(maxTimer);
+      resolve();
+    };
+    proc.once("exit", finish);
+    try {
+      proc.kill("SIGTERM");
+    } catch {
+      finish();
+      return;
+    }
+    const forceTimer = setTimeout(() => {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          finish();
+        }
+      }
+    }, Math.min(2000, Math.floor(timeoutMs * 0.7)));
+    forceTimer.unref?.();
+    const maxTimer = setTimeout(finish, timeoutMs);
+    maxTimer.unref?.();
+  });
+}
+
 async function performUninstall(keepData) {
-  stopBundledDaemon();
+  await stopBundledDaemonAsync(3000);
   const shouldKeepData = Boolean(keepData);
   const dbPath = path.join(app.getPath("userData"), "code-agent.db");
   if (!shouldKeepData) {

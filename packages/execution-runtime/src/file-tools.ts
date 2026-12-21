@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { resolveWithinWorkspace } from "@code-agent/permission-engine";
+import { buildSanitizedEnv } from "./pty.ts";
 
 const IGNORED_DIRS = new Set([
   "node_modules",
@@ -139,7 +140,10 @@ export class FileTools {
       const args = ["--json", "--max-count", String(maxResults)];
       if (glob) args.push("-g", glob);
       args.push(pattern, root);
-      const child = spawn("rg", args, { cwd: workspaceRoot });
+      const child = spawn("rg", args, {
+        cwd: workspaceRoot,
+        env: buildSanitizedEnv(process.env),
+      });
       let buffered = "";
       const hits: SearchHit[] = [];
       let available = true;

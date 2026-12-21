@@ -249,9 +249,11 @@ export class SecretStore {
       return;
     }
 
+    const migratedKeys: string[] = [];
     try {
       for (const [k, v] of entries) {
         this.backend.set(k, v);
+        migratedKeys.push(k);
         this.memoryCache.set(k, v);
       }
       // Best-effort overwrite before unlink so plaintext isn't left intact
@@ -263,8 +265,17 @@ export class SecretStore {
       unlinkSync(this.legacySecretsPath);
       this.log(`migrated ${entries.length} secret(s) from plaintext secrets.json to ${this.backend.kind} and removed legacy file`);
     } catch (err) {
+      // Roll back partially migrated entries so migration remains recoverable/atomic.
+      for (const k of migratedKeys) {
+        try {
+          this.backend.delete(k);
+        } catch {
+          // Best-effort rollback
+        }
+        this.memoryCache.delete(k);
+      }
       this.log(
-        `warning: failed migrating legacy secrets.json to ${this.backend.kind}: ${err instanceof Error ? err.message : String(err)}`,
+        `warning: failed migrating legacy secrets.json to ${this.backend.kind} (rolled back ${migratedKeys.length} key(s)): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }

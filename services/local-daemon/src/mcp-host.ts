@@ -169,6 +169,22 @@ class StdioMcpClient {
     }
   }
 
+  async closeAsync(timeoutMs = 2000): Promise<void> {
+    const proc = this.proc;
+    this.close();
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`MCP server '${this.name}' did not exit within ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      proc.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
   private notify(method: string, params: Record<string, unknown>): void {
     if (!this.proc?.stdin.writable) return;
     this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
@@ -427,6 +443,21 @@ export class McpHost {
     this.clients.clear();
     this.approvedFingerprints.clear();
   }
+
+  async closeAllAsync(timeoutMs = 2000): Promise<string[]> {
+    const clients = Array.from(this.clients.values());
+    this.clients.clear();
+    this.approvedFingerprints.clear();
+    const errors: string[] = [];
+    for (const client of clients) {
+      try {
+        await client.closeAsync(timeoutMs);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    return errors;
+  }
 }
 
 /**
@@ -471,5 +502,16 @@ export class McpHostRegistry {
       host.closeAll();
     }
     this.hosts.clear();
+  }
+
+  async closeAllAsync(timeoutMs = 2000): Promise<string[]> {
+    const hosts = Array.from(this.hosts.values());
+    this.hosts.clear();
+    const errors: string[] = [];
+    for (const host of hosts) {
+      const hostErrors = await host.closeAllAsync(timeoutMs);
+      errors.push(...hostErrors);
+    }
+    return errors;
   }
 }

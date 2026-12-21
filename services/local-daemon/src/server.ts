@@ -141,7 +141,12 @@ export class DaemonServer {
     } catch (err) {
       cleanupErrors.push(`userProcesses: ${err instanceof Error ? err.message : String(err)}`);
     }
-    this.mcp.closeAll();
+    try {
+      const mcpErrors = await this.mcp.closeAllAsync(2000);
+      cleanupErrors.push(...mcpErrors);
+    } catch (err) {
+      cleanupErrors.push(`mcp: ${err instanceof Error ? err.message : String(err)}`);
+    }
     for (const ws of this.clients) ws.close();
     await new Promise<void>((resolvePromise) => this.wss.close(() => resolvePromise()));
     await new Promise<void>((resolvePromise) => this.http.close(() => resolvePromise()));
