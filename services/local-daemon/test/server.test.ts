@@ -9,6 +9,7 @@ vi.mock("node:sqlite", async () => {
   return createRequire(import.meta.url)("node:sqlite");
 });
 
+import * as executionRuntime from "@code-agent/execution-runtime";
 import { DaemonServer } from "../src/server.ts";
 
 const tempDirs: string[] = [];
@@ -113,18 +114,22 @@ describe("M2-5: DaemonServer auth & RPC security boundaries", () => {
       }),
     ).rejects.toThrow("Approval required");
 
-    // terminal.exec must never allow caller-supplied trustLevel elevation
-    if (process.platform === "win32") {
+    // terminal.exec must never allow caller-supplied trustLevel elevation on any platform
+    const wrapSpy = vi.spyOn(executionRuntime, "wrapSandboxedCommand").mockReturnValueOnce({
+      command: "echo",
+      args: ["should-not-run"],
+      sandboxed: false,
+      backend: "none",
+    });
+    try {
       await expect(
         server.dispatch({
           method: "terminal.exec",
           params: { projectId: projectA.id, command: "echo should-not-run", trustLevel: "trusted" },
         }),
       ).rejects.toThrow("Required OS sandbox unavailable");
-    } else {
-      const { readFileSync } = await import("node:fs");
-      const serverSrc = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8");
-      expect(serverSrc).not.toContain("params.trustLevel");
+    } finally {
+      wrapSpy.mockRestore();
     }
   });
 });
