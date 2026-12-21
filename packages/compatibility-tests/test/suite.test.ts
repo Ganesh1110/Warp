@@ -178,6 +178,9 @@ describe("Compatibility Lab suite", () => {
     expect(report.capabilities.longContext.passed).toBe(false);
     expect(report.capabilities.cancellationTimeout.passed).toBe(false);
     expect(report.capabilities.sequentialTools.passed).toBe(false);
+    expect(report.level).not.toBe("agent_compatible");
+    expect(report.autonomousSuitable).toBe(false);
+    expect(report.blockingReasons.length).toBeGreaterThanOrEqual(3);
     expect(report.score).toBeLessThan(100);
   });
 });

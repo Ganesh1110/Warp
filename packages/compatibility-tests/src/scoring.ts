@@ -45,6 +45,8 @@ export interface LabCapabilityStatus {
   passedCount: number;
   totalCount: number;
   testIds: string[];
+  missingTestIds: string[];
+  failedTestIds: string[];
 }
 
 export interface CompatibilityReport {
@@ -54,11 +56,22 @@ export interface CompatibilityReport {
   categoryScores: Record<CompatibilityCategory, number>;
   capabilities: Record<LabCapabilityKey, LabCapabilityStatus>;
   autonomousSuitable: boolean;
+  blockingReasons: string[];
   verdict: string;
   score: number;
   level: CompatibilityLevel;
   evaluatedAt: string;
 }
+
+export const MANDATORY_AUTONOMOUS_CAPABILITIES: readonly LabCapabilityKey[] = [
+  "streaming",
+  "toolCalling",
+  "sequentialTools",
+  "structuredJson",
+  "longContext",
+  "cancellationTimeout",
+  "errorRecoveryFallback",
+];
 
 export function categoryPassRate(outcomes: TestOutcome[], category: CompatibilityCategory): number {
   const relevant = outcomes.filter((o) => o.category === category);
@@ -66,10 +79,36 @@ export function categoryPassRate(outcomes: TestOutcome[], category: Compatibilit
   return relevant.filter((o) => o.passed).length / relevant.length;
 }
 
+export function getAutonomousBlockingReasons(
+  outcomes: TestOutcome[],
+  capabilities: Record<LabCapabilityKey, LabCapabilityStatus> = summarizeCapabilities(outcomes),
+): string[] {
+  const reasons: string[] = [];
+  if (outcomes.length === 0) {
+    return ["No compatibility tests have been executed."];
+  }
+  const byId = new Map(outcomes.map((o) => [o.id, o]));
+  const chat = byId.get("01");
+  if (!chat) reasons.push("Missing mandatory test 01 (Basic completion).");
+  else if (!chat.passed) reasons.push("Failed mandatory test 01 (Basic completion).");
+
+  for (const key of MANDATORY_AUTONOMOUS_CAPABILITIES) {
+    const cap = capabilities[key];
+    if (!cap.passed) {
+      const parts: string[] = [];
+      if (cap.failedTestIds.length > 0) parts.push(`failed: ${cap.failedTestIds.join(", ")}`);
+      if (cap.missingTestIds.length > 0) parts.push(`missing: ${cap.missingTestIds.join(", ")}`);
+      reasons.push(`${cap.label} (${parts.join("; ")})`);
+    }
+  }
+  return reasons;
+}
+
 export function scoreReport(outcomes: TestOutcome[]): {
   categoryScores: Record<CompatibilityCategory, number>;
   score: number;
   level: CompatibilityLevel;
+  blockingReasons: string[];
 } {
   const categoryScores = {} as Record<CompatibilityCategory, number>;
   let score = 0;
@@ -79,24 +118,26 @@ export function scoreReport(outcomes: TestOutcome[]): {
     score += rate * CATEGORY_WEIGHTS[category];
   }
   const rounded = Math.round(score * 100 * 100) / 100;
-  return { categoryScores, score: rounded, level: classify(outcomes, rounded) };
+  const capabilities = summarizeCapabilities(outcomes);
+  const blockingReasons = getAutonomousBlockingReasons(outcomes, capabilities);
+  return { categoryScores, score: rounded, level: classify(outcomes, rounded, blockingReasons), blockingReasons };
 }
 
-function classify(outcomes: TestOutcome[], score: number): CompatibilityLevel {
+function classify(
+  outcomes: TestOutcome[],
+  score: number,
+  blockingReasons: string[],
+): CompatibilityLevel {
   const has = (id: string): boolean => outcomes.find((o) => o.id === id)?.passed ?? false;
   const passRate = (category: CompatibilityCategory): number => categoryPassRate(outcomes, category);
 
-  if (!has("01") && !has("02")) return "incompatible";
-  const chatOk = has("01") && has("02");
-  if (!chatOk) return "incompatible";
+  if (!has("01") || !has("02")) return "incompatible";
 
   const toolOk = passRate("tool_call_accuracy") >= 0.5 && passRate("argument_validity") >= 0.5;
   const codingOk = passRate("context_handling") >= 0.5;
-  const agentOk =
-    score >= 70 &&
-    passRate("multi_step_reliability") >= 0.5 &&
-    passRate("tool_result_handling") >= 0.5 &&
-    toolOk;
+
+  // A high weighted score MUST NEVER override a failed or missing mandatory capability.
+  const agentOk = score >= 70 && blockingReasons.length === 0 && toolOk;
 
   if (agentOk) return "agent_compatible";
   if (toolOk) return "tool_compatible";
@@ -118,16 +159,29 @@ export function summarizeCapabilities(outcomes: TestOutcome[]): Record<LabCapabi
   const byId = new Map(outcomes.map((o) => [o.id, o]));
   const result = {} as Record<LabCapabilityKey, LabCapabilityStatus>;
   for (const spec of LAB_CAPABILITY_SPEC) {
-    const present = spec.testIds.map((id) => byId.get(id)).filter((o): o is TestOutcome => Boolean(o));
-    const passedCount = present.filter((o) => o.passed).length;
-    const totalCount = present.length;
+    const missingTestIds: string[] = [];
+    const failedTestIds: string[] = [];
+    let passedCount = 0;
+    for (const id of spec.testIds) {
+      const outcome = byId.get(id);
+      if (!outcome) {
+        missingTestIds.push(id);
+      } else if (outcome.passed) {
+        passedCount += 1;
+      } else {
+        failedTestIds.push(id);
+      }
+    }
+    const totalCount = spec.testIds.length;
     result[spec.key] = {
       key: spec.key,
       label: spec.label,
-      passed: totalCount > 0 && passedCount === totalCount,
+      passed: missingTestIds.length === 0 && failedTestIds.length === 0 && passedCount === totalCount,
       passedCount,
       totalCount,
       testIds: spec.testIds,
+      missingTestIds,
+      failedTestIds,
     };
   }
   return result;
@@ -149,14 +203,16 @@ export function verdictForLevel(level: CompatibilityLevel): string {
 }
 
 export function buildReport(providerId: string, model: string, outcomes: TestOutcome[]): CompatibilityReport {
-  const { categoryScores, score, level } = scoreReport(outcomes);
+  const capabilities = summarizeCapabilities(outcomes);
+  const { categoryScores, score, level, blockingReasons } = scoreReport(outcomes);
   return {
     providerId,
     model,
     outcomes,
     categoryScores,
-    capabilities: summarizeCapabilities(outcomes),
+    capabilities,
     autonomousSuitable: level === "agent_compatible",
+    blockingReasons,
     verdict: verdictForLevel(level),
     score,
     level,

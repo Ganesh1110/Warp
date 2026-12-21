@@ -234,8 +234,11 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
         }
         return { passed: true, detail: `stopped after ${chunks} chunks` };
       } catch (error) {
-        const aborted = error instanceof Error && /abort/i.test(error.name + error.message);
-        return { passed: aborted || chunks > 0, detail: error instanceof Error ? error.message : String(error) };
+        const aborted =
+          controller.signal.aborted &&
+          error instanceof Error &&
+          /abort/i.test(error.name + error.message);
+        return { passed: aborted, detail: error instanceof Error ? error.message : String(error) };
       }
     },
   },
