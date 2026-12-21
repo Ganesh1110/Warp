@@ -89,13 +89,29 @@ export async function verifyWebPage(input: BrowserVerifyInput): Promise<BrowserV
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(input.url, { signal: controller.signal });
-    const html = await res.text();
+    let currentUrl = input.url;
+    let res: Response | null = null;
+    for (let hops = 0; hops < 4; hops += 1) {
+      res = await fetch(currentUrl, { signal: controller.signal, redirect: "manual" });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        if (!location) break;
+        const nextUrl = new URL(location, currentUrl).toString();
+        if (!input.allowRemote && !isLocalUrl(nextUrl)) {
+          throw new Error("browser_verify refused redirect to non-local URL.");
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+      break;
+    }
+    if (!res) throw new Error("browser_verify received no response.");
+    const html = (await res.text()).slice(0, 512 * 1024);
     const titleMatch = html.match(/<title[^>]*>([^<]*)<\/title>/i);
     const title = titleMatch?.[1]?.trim() ?? "";
     const textSnippet = html.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1000);
     return {
-      url: input.url,
+      url: currentUrl,
       status: res.status,
       title,
       textSnippet,

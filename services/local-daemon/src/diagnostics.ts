@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { dirname, extname, relative, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, extname, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 
 export interface DiagnosticItem {
@@ -33,10 +33,19 @@ export function getWorkspaceDiagnostics(
   targetFiles?: string[],
   maxItems = 30,
 ): DiagnosticsResult {
-  const root = resolve(workspacePath);
+  const root = existsSync(resolve(workspacePath)) ? realpathSync(resolve(workspacePath)) : resolve(workspacePath);
+  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
   const resolvedTargets = (targetFiles ?? [])
-    .map((f) => resolve(root, f))
-    .filter((f) => f.startsWith(root) && existsSync(f) && isDiagnosticSupportedFile(f));
+    .map((f) => {
+      const candidate = resolve(root, f);
+      if (!existsSync(candidate)) return "";
+      try {
+        return realpathSync(candidate);
+      } catch {
+        return candidate;
+      }
+    })
+    .filter((f) => f && (f === root || f.startsWith(rootPrefix)) && isDiagnosticSupportedFile(f));
 
   if (targetFiles && targetFiles.length > 0 && resolvedTargets.length === 0) {
     return { diagnostics: [], errorCount: 0, warningCount: 0, checkedFiles: 0, truncated: false };

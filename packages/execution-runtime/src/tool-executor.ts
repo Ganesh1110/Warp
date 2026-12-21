@@ -5,11 +5,12 @@ import {
   type ToolName,
   type ToolResult,
 } from "@code-agent/agent-contracts";
-import { evaluate, type PermissionPolicy } from "@code-agent/permission-engine";
+import { evaluate, resolveWithinWorkspace, type PermissionPolicy } from "@code-agent/permission-engine";
 import { normalizeToolArguments } from "./argument-normalizer.ts";
 import type { FileTools } from "./file-tools.ts";
 import type { GitManager } from "./git-manager.ts";
 import type { ProcessManager } from "./process-manager.ts";
+import { wrapSandboxedCommand } from "./sandbox.ts";
 
 export interface ApprovalContext {
   callId: string;
@@ -22,6 +23,13 @@ export interface ApprovalContext {
 
 export type ApprovalHandler = (context: ApprovalContext) => Promise<boolean> | boolean;
 
+export interface SandboxExecutionConfig {
+  enabled?: boolean;
+  allowNetwork?: boolean;
+  /** When true, fail closed if no OS sandbox backend is available. */
+  required?: boolean;
+}
+
 export interface ToolExecutorOptions {
   workspaceRoot: string;
   workspaceId: string;
@@ -30,6 +38,7 @@ export interface ToolExecutorOptions {
   processManager: ProcessManager;
   policy?: Partial<PermissionPolicy>;
   approval?: ApprovalHandler;
+  sandbox?: boolean | SandboxExecutionConfig;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -59,11 +68,42 @@ export class ToolExecutor {
     this.currentPolicy = policy;
   }
 
-  private resolveCwd(workingDirectory: unknown): string {
+  private async resolveCwd(workingDirectory: unknown): Promise<string> {
     if (typeof workingDirectory === "string" && workingDirectory.length) {
-      return workingDirectory;
+      const { resolved, inside } = await resolveWithinWorkspace(this.options.workspaceRoot, workingDirectory);
+      if (!inside) {
+        throw new Error(`Refusing to execute command outside workspace root: ${workingDirectory}`);
+      }
+      return resolved;
     }
     return this.options.workspaceRoot;
+  }
+
+  private applySandbox(command: string, args: string[]): {
+    command: string;
+    args: string[];
+    sandboxed: boolean;
+    backend: "seatbelt" | "bwrap" | "none";
+  } {
+    const raw = this.options.sandbox;
+    if (raw === false) {
+      return { command, args, sandboxed: false, backend: "none" };
+    }
+    const cfg: SandboxExecutionConfig = typeof raw === "object" && raw ? raw : {};
+    const enabled = cfg.enabled ?? true;
+    if (!enabled) {
+      return { command, args, sandboxed: false, backend: "none" };
+    }
+    const wrapped = wrapSandboxedCommand(command, args, {
+      workspaceRoot: this.options.workspaceRoot,
+      allowNetwork: cfg.allowNetwork ?? false,
+    });
+    if (cfg.required && !wrapped.sandboxed) {
+      throw new Error(
+        `Required OS sandbox unavailable on platform '${process.platform}' (refusing unsandboxed execution).`,
+      );
+    }
+    return wrapped;
   }
 
   async execute(call: ToolCall, context: { sessionId: string; workspaceId?: string }): Promise<ToolResult> {
@@ -193,7 +233,7 @@ export class ToolExecutor {
         return { status: "completed", data: result };
       }
       case "terminal_start": {
-        const cwd = this.resolveCwd(args.workingDirectory);
+        const cwd = await this.resolveCwd(args.workingDirectory);
         let cmd = String(args.command ?? "").trim();
         let cmdArgs = Array.isArray(args.args) ? (args.args as string[]) : [];
         if (cmdArgs.length === 0 && /\s/.test(cmd)) {
@@ -201,10 +241,11 @@ export class ToolExecutor {
           cmdArgs = isWin ? ["/c", cmd] : ["-c", cmd];
           cmd = isWin ? "cmd.exe" : "/bin/sh";
         }
+        const wrapped = this.applySandbox(cmd, cmdArgs);
         const record = processManager.start(
           {
-            command: cmd,
-            args: cmdArgs,
+            command: wrapped.command,
+            args: wrapped.args,
             cwd,
             env: (args.env as Record<string, string>) ?? undefined,
           },
@@ -214,7 +255,11 @@ export class ToolExecutor {
             timeoutMs: (args.timeoutMs as number) ?? 120000,
           },
         );
-        return { status: "completed", data: record, stdout: `Started process ${record.processId}` };
+        return {
+          status: "completed",
+          data: { ...record, sandboxed: wrapped.sandboxed, sandboxBackend: wrapped.backend },
+          stdout: `Started process ${record.processId}`,
+        };
       }
       case "terminal_input": {
         processManager.input(args.processId as string, args.input as string);
@@ -282,10 +327,11 @@ export class ToolExecutor {
       : hasCustomCommand
         ? []
         : defaults.args;
-    const cwd = this.resolveCwd(args.workingDirectory);
+    const cwd = await this.resolveCwd(args.workingDirectory);
+    const wrapped = this.applySandbox(command, argsList);
 
     const record = processManager.start(
-      { command, args: argsList, cwd },
+      { command: wrapped.command, args: wrapped.args, cwd },
       {
         sessionId: context.sessionId,
         workspaceId: context.workspaceId ?? this.options.workspaceId,
@@ -315,7 +361,7 @@ export class ToolExecutor {
       exitCode: finalRecord.exitCode ?? undefined,
       stdout,
       stderr,
-      data: finalRecord,
+      data: { ...finalRecord, sandboxed: wrapped.sandboxed, sandboxBackend: wrapped.backend },
     };
   }
 }

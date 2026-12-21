@@ -1,4 +1,4 @@
-import { resolve, relative, isAbsolute, sep } from "node:path";
+import { resolve, relative, isAbsolute, sep, dirname, basename, join } from "node:path";
 import { realpath } from "node:fs/promises";
 
 export type Permission = "fs.read" | "fs.write" | "process.exec" | "git.read" | "git.write" | "net.access";
@@ -85,11 +85,27 @@ export async function resolveWithinWorkspace(
   return { resolved, inside };
 }
 
-async function safeRealpath(path: string): Promise<string> {
+async function safeRealpath(targetPath: string): Promise<string> {
+  const abs = resolve(targetPath);
   try {
-    return await realpath(path);
+    return await realpath(abs);
   } catch {
-    return resolve(path);
+    // Walk up to the nearest existing ancestor so symlinked parents are still
+    // canonicalized even when the final file/dir segment does not exist yet.
+    const missing: string[] = [];
+    let current = abs;
+    while (true) {
+      const parent = dirname(current);
+      if (parent === current) return abs;
+      missing.unshift(basename(current));
+      current = parent;
+      try {
+        const realParent = await realpath(current);
+        return join(realParent, ...missing);
+      } catch {
+        // Keep walking up
+      }
+    }
   }
 }
 

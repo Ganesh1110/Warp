@@ -1,10 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from "node:http";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { dirname } from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import type { ProviderConfig } from "@code-agent/agent-contracts";
 import { ProviderRegistry } from "@code-agent/model-adapters";
-import { ChildProcessSpawner, FileTools, GitManager, ProcessManager, TOOL_DEFINITIONS } from "@code-agent/execution-runtime";
+import { ChildProcessSpawner, FileTools, GitManager, ProcessManager, TOOL_DEFINITIONS, wrapSandboxedCommand } from "@code-agent/execution-runtime";
+import { evaluate, resolveWithinWorkspace } from "@code-agent/permission-engine";
 import { DEFAULT_TESTS, runCompatibilitySuite } from "@code-agent/compatibility-tests";
 import { Database } from "./db.ts";
 import { getWorkspaceDiagnostics } from "./diagnostics.ts";
@@ -143,7 +144,11 @@ export class DaemonServer {
     const queryToken = url.searchParams.get("token");
     const header = req.headers.authorization;
     const bearer = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
-    return queryToken === this.token || bearer === this.token;
+    const presented = queryToken ?? bearer ?? "";
+    const expectedBuf = Buffer.from(this.token, "utf8");
+    const presentedBuf = Buffer.from(presented, "utf8");
+    if (expectedBuf.length !== presentedBuf.length) return false;
+    return timingSafeEqual(expectedBuf, presentedBuf);
   }
 
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
@@ -346,7 +351,7 @@ export class DaemonServer {
         const project = this.db.getProject(String(params.projectId));
         if (!project) throw new Error("Project not found");
         const cp = this.db.getCheckpoint(String(params.checkpointId));
-        if (!cp) throw new Error("Checkpoint not found");
+        if (!cp || cp.workspace_id !== project.id) throw new Error("Checkpoint not found");
         const gm = new GitManager(project.rootPath);
         await gm.restoreCheckpoint(cp.git_ref);
         return { ok: true, gitRef: cp.git_ref };
@@ -394,14 +399,37 @@ export class DaemonServer {
         if (!project) throw new Error("Project not found");
         const cmdLine = String(params.command ?? "").trim();
         if (!cmdLine) throw new Error("Command is required");
+        const requestedCwd =
+          typeof params.cwd === "string" && params.cwd.trim() ? params.cwd.trim() : project.rootPath;
+        const { resolved: cwd, inside } = await resolveWithinWorkspace(project.rootPath, requestedCwd);
+        if (!inside) {
+          throw new Error(`Permission denied: working directory "${requestedCwd}" is outside workspace root.`);
+        }
+        const decision = await evaluate({
+          permission: "process.exec",
+          workspaceRoot: project.rootPath,
+          paths: [cwd],
+          command: cmdLine,
+          policy: { "process.exec": "allow" },
+        });
+        if (decision.decision === "deny") {
+          throw new Error(`Permission denied: ${decision.reason}`);
+        }
+        if (decision.decision === "ask" && params.approved !== true) {
+          throw new Error(`Approval required: ${decision.reason}`);
+        }
         const isWin = process.platform === "win32";
         const shell = isWin ? "cmd.exe" : "/bin/sh";
         const shellArgs = isWin ? ["/c", cmdLine] : ["-c", cmdLine];
+        const wrapped = wrapSandboxedCommand(shell, shellArgs, {
+          workspaceRoot: project.rootPath,
+          allowNetwork: false,
+        });
         const info = this.userProcesses.start(
           {
-            command: shell,
-            args: shellArgs,
-            cwd: project.rootPath,
+            command: wrapped.command,
+            args: wrapped.args,
+            cwd,
           },
           {
             sessionId: "user-terminal",
@@ -409,7 +437,7 @@ export class DaemonServer {
             timeoutMs: 5 * 60 * 1000,
           },
         );
-        return info;
+        return { ...info, sandboxed: wrapped.sandboxed, sandboxBackend: wrapped.backend };
       }
       case "terminal.input": {
         this.userProcesses.input(String(params.processId), String(params.input ?? ""));

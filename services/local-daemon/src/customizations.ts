@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
 export type RuleTrigger = "always_on" | "model_decision" | "manual";
 
@@ -100,6 +100,11 @@ export function collectAncestorDirs(workspacePath: string): string[] {
   return dirs.reverse();
 }
 
+function isWithinDir(candidateReal: string, allowedRootReal: string): boolean {
+  const rootPrefix = allowedRootReal.endsWith(sep) ? allowedRootReal : `${allowedRootReal}${sep}`;
+  return candidateReal === allowedRootReal || candidateReal.startsWith(rootPrefix);
+}
+
 function readRuleFile(
   filePath: string,
   name: string,
@@ -107,9 +112,11 @@ function readRuleFile(
   defaultTrigger: RuleTrigger,
   maxChars: number,
   seenRealPaths: Set<string>,
+  allowedRootReal?: string,
 ): DiscoveredRule | null {
   if (!existsSync(filePath)) return null;
   const realPath = safeRealPath(filePath);
+  if (allowedRootReal && !isWithinDir(realPath, allowedRootReal)) return null;
   if (seenRealPaths.has(realPath)) return null;
   seenRealPaths.add(realPath);
 
@@ -143,10 +150,11 @@ function discoverRulesInDir(
   scope: "workspace" | "global",
   maxChars: number,
   seenRealPaths: Set<string>,
+  allowedRootReal?: string,
 ): DiscoveredRule[] {
   const found: DiscoveredRule[] = [];
   for (const filename of ["GEMINI.md", "AGENTS.md", "CLAUDE.md"]) {
-    const rule = readRuleFile(join(dir, filename), filename, scope, "always_on", maxChars, seenRealPaths);
+    const rule = readRuleFile(join(dir, filename), filename, scope, "always_on", maxChars, seenRealPaths, allowedRootReal);
     if (rule) found.push(rule);
   }
   for (const sub of [".agents/rules", ".agent/rules", "rules"]) {
@@ -165,6 +173,7 @@ function discoverRulesInDir(
           "always_on",
           maxChars,
           seenRealPaths,
+          allowedRootReal,
         );
         if (rule) found.push(rule);
       }
@@ -179,6 +188,7 @@ function discoverSkillsInDir(
   skillsRoot: string,
   scope: "workspace" | "global",
   skillsByName: Map<string, DiscoveredSkill>,
+  allowedRootReal?: string,
 ): void {
   if (!existsSync(skillsRoot)) return;
   try {
@@ -187,6 +197,8 @@ function discoverSkillsInDir(
       if (!entry.isDirectory()) continue;
       const skillFile = join(skillsRoot, entry.name, "SKILL.md");
       if (!existsSync(skillFile)) continue;
+      const realPath = safeRealPath(skillFile);
+      if (allowedRootReal && !isWithinDir(realPath, allowedRootReal)) continue;
       try {
         const raw = readFileSync(skillFile, "utf8");
         const { meta, body } = parseFrontmatter(raw);
@@ -199,7 +211,7 @@ function discoverSkillsInDir(
           name,
           description,
           path: skillFile,
-          realPath: safeRealPath(skillFile),
+          realPath,
           scope,
           content,
         });
@@ -232,10 +244,11 @@ export function discoverCustomizations(options: DiscoveryOptions): Customization
   }
 
   const ancestorDirs = collectAncestorDirs(options.workspacePath);
+  const repoRootReal = ancestorDirs[0] ? safeRealPath(ancestorDirs[0]) : safeRealPath(options.workspacePath);
   for (const dir of ancestorDirs) {
-    allRules.push(...discoverRulesInDir(dir, "workspace", maxChars, seenRulePaths));
+    allRules.push(...discoverRulesInDir(dir, "workspace", maxChars, seenRulePaths, repoRootReal));
     for (const sub of [".agents/skills", ".agent/skills"]) {
-      discoverSkillsInDir(join(dir, sub), "workspace", skillsByName);
+      discoverSkillsInDir(join(dir, sub), "workspace", skillsByName, repoRootReal);
     }
   }
 

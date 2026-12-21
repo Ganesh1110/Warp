@@ -3,6 +3,8 @@ import { inflateRawSync, inflateSync } from "node:zlib";
 import type { DocumentAttachment } from "@code-agent/agent-contracts";
 
 const MAX_EXTRACTED_CHARS = 24_000;
+const MAX_INFLATE_BYTES = 2 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 256;
 
 interface ZipEntry {
   name: string;
@@ -28,7 +30,7 @@ export function readZipEntries(buf: Buffer): ZipEntry[] {
   let cdOffset = buf.readUInt32LE(eocdOffset + 16);
   const entries: ZipEntry[] = [];
 
-  for (let i = 0; i < totalEntries && cdOffset + 46 <= buf.length; i += 1) {
+  for (let i = 0; i < totalEntries && i < MAX_ZIP_ENTRIES && cdOffset + 46 <= buf.length; i += 1) {
     if (buf.readUInt32LE(cdOffset) !== 0x02014b50) break;
     const method = buf.readUInt16LE(cdOffset + 10);
     const compressedSize = buf.readUInt32LE(cdOffset + 20);
@@ -46,10 +48,15 @@ export function readZipEntries(buf: Buffer): ZipEntry[] {
     const rawSlice = buf.subarray(dataStart, dataStart + compressedSize);
 
     try {
-      const data = method === 0 ? rawSlice : method === 8 ? inflateRawSync(rawSlice) : null;
+      const data =
+        method === 0
+          ? rawSlice.subarray(0, MAX_INFLATE_BYTES)
+          : method === 8
+            ? inflateRawSync(rawSlice, { maxOutputLength: MAX_INFLATE_BYTES })
+            : null;
       if (data) entries.push({ name, data });
     } catch {
-      // Skip corrupt/unsupported entry
+      // Skip corrupt/unsupported/oversized entry
     }
   }
 
@@ -160,10 +167,10 @@ export function extractPdfText(buf: Buffer): string {
     const streamContent = streamMatch[1] ?? "";
     const streamBuf = Buffer.from(streamContent, "latin1");
     try {
-      const inflated = inflateSync(streamBuf).toString("latin1");
+      const inflated = inflateSync(streamBuf, { maxOutputLength: MAX_INFLATE_BYTES }).toString("latin1");
       chunks.push(...extractPdfStrings(inflated));
     } catch {
-      // Not zlib-compressed or unsupported filter
+      // Not zlib-compressed or unsupported filter / exceeded safety cap
     }
   }
 

@@ -377,11 +377,7 @@ export class AgentLoop {
     const policyMode: ExecutionPolicyMode = input.policyMode ?? "review";
     const customizations = discoverCustomizations({ workspacePath: workspace.path });
     const mcpHost = this.mcp.getHost(workspace.path);
-    if (policyMode === "turbo") {
-      for (const srv of mcpHost.listServers()) {
-        if (srv.eager) mcpHost.approveServer(srv.name);
-      }
-    }
+    // Never auto-approve workspace-supplied MCP servers, even in turbo mode.
     void mcpHost.connectEagerServers();
     const mcpIndex = mcpHost.formatPromptIndex();
     const { contextText, retrievedSources } = this.buildProjectContext(workspace, input.message);
@@ -1302,6 +1298,16 @@ export class AgentLoop {
         }
         subMessages.push({ role: "assistant", content: resp.content, toolCalls: resp.toolCalls });
         for (const sc of resp.toolCalls) {
+          if (!PLAN_MODE_TOOL_NAMES.has(sc.name) || sc.name === "delegate_task" || sc.name === "invoke_subagent") {
+            const denied = {
+              callId: sc.id,
+              tool: sc.name,
+              status: "denied",
+              error: `Tool '${sc.name}' is not permitted in read-only delegated subagent.`,
+            };
+            subMessages.push({ role: "tool", content: JSON.stringify(denied), toolCallId: sc.id, name: sc.name });
+            continue;
+          }
           let sArgs: Record<string, unknown> = {};
           try {
             sArgs = JSON.parse(sc.arguments || "{}") as Record<string, unknown>;

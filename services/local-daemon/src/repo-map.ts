@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { extname, join, relative, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { extname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 
 export interface RepoMapSymbol {
@@ -157,9 +157,15 @@ function collectSourceFiles(rootDir: string, maxFiles: number): string[] {
 export function generateRepoMap(options: RepoMapOptions): RepoMapResult {
   const maxChars = options.maxChars ?? 6000;
   const maxFiles = options.maxFiles ?? 400;
-  const root = resolve(options.workspacePath);
-  const targetDir = options.subPath ? resolve(root, options.subPath) : root;
-  if (!existsSync(targetDir) || (!targetDir.startsWith(root))) {
+  const rootAbs = resolve(options.workspacePath);
+  const root = existsSync(rootAbs) ? realpathSync(rootAbs) : rootAbs;
+  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  const candidateDir = options.subPath ? resolve(root, options.subPath) : root;
+  if (!existsSync(candidateDir)) {
+    return { map: "", fileCount: 0, symbolCount: 0, truncated: false };
+  }
+  const targetDir = realpathSync(candidateDir);
+  if (targetDir !== root && !targetDir.startsWith(rootPrefix)) {
     return { map: "", fileCount: 0, symbolCount: 0, truncated: false };
   }
 
