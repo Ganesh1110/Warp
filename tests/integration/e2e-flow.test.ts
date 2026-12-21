@@ -136,15 +136,25 @@ describe("Warp E2E flow", () => {
     const map = generateRepoMap({ workspacePath: repo });
     expect(map.map).toContain("src/app.ts:");
 
-    // Verify undo & redo work cleanly on tracked file after staging
-    execFileSync("git", ["add", "src/app.ts"], { cwd: repo });
+    // Verify undo & redo work cleanly on UNTRACKED files created by write_file (no manual git add!)
     const gm = new GitManager(repo);
-    const undoRes = await snapshots.undo(ws.id, gm);
-    expect(undoRes).not.toBeNull();
+    // Undo #1 reverts turn 2 (apply_patch: 42 -> 'oops')
+    const undoPatch = await snapshots.undo(ws.id, gm);
+    expect(undoPatch).not.toBeNull();
+    expect(readFileSync(join(repo, "src/app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const num: number = 'oops';\n");
+
+    // Undo #2 reverts turn 1 (write_file: removes untracked src/app.ts)
+    const undoWrite = await snapshots.undo(ws.id, gm);
+    expect(undoWrite).not.toBeNull();
     expect(existsSync(join(repo, "src/app.ts"))).toBe(false);
 
-    const redoRes = await snapshots.redo(ws.id, gm);
-    expect(redoRes).not.toBeNull();
+    // Redo restores untracked file and patch cleanly
+    const redoWrite = await snapshots.redo(ws.id, gm);
+    expect(redoWrite).not.toBeNull();
+    expect(readFileSync(join(repo, "src/app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const num: number = 'oops';\n");
+
+    const redoPatch = await snapshots.redo(ws.id, gm);
+    expect(redoPatch).not.toBeNull();
     expect(readFileSync(join(repo, "src/app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const num: number = 42;\n");
 
     db.close();

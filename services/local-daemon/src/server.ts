@@ -383,6 +383,17 @@ export class DaemonServer {
         await gm.restoreCheckpoint(cp.git_ref);
         return { ok: true, gitRef: cp.git_ref };
       }
+      case "project.revertFile": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const targetPath = String(params.path ?? "").trim();
+        if (!targetPath) throw new Error("File path is required");
+        const { inside } = await resolveWithinWorkspace(project.rootPath, targetPath);
+        if (!inside) throw new Error(`Refusing to revert path outside workspace: ${targetPath}`);
+        const gm = new GitManager(project.rootPath);
+        if (!(await gm.isRepo())) throw new Error("Project is not a Git repository");
+        return gm.revertFile(targetPath);
+      }
       case "project.undo": {
         const project = this.db.getProject(String(params.projectId));
         if (!project) throw new Error("Project not found");

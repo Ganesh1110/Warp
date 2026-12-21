@@ -4,6 +4,7 @@ export interface SnapshotEntry {
   ref: string;
   label: string;
   createdAt: number;
+  untrackedFiles?: Record<string, string>;
 }
 
 export interface SnapshotRestoreResult {
@@ -49,7 +50,12 @@ export class SnapshotManager {
   async capture(workspaceId: string, gitManager: GitManager, label: string): Promise<SnapshotEntry | null> {
     if (!(await gitManager.isRepo())) return null;
     const cp = await gitManager.createCheckpoint(label);
-    const entry: SnapshotEntry = { ref: cp.ref, label: cp.label, createdAt: Date.now() };
+    const entry: SnapshotEntry = {
+      ref: cp.ref,
+      label: cp.label,
+      createdAt: Date.now(),
+      untrackedFiles: cp.untrackedFiles,
+    };
     const undo = this.getUndo(workspaceId);
     undo.push(entry);
     if (undo.length > this.maxEntries) {
@@ -69,9 +75,14 @@ export class SnapshotManager {
 
     if (await gitManager.isRepo()) {
       const current = await gitManager.createCheckpoint(`Redo point before undo (${target.label})`);
-      this.getRedo(workspaceId).push({ ref: current.ref, label: current.label, createdAt: Date.now() });
+      this.getRedo(workspaceId).push({
+        ref: current.ref,
+        label: current.label,
+        createdAt: Date.now(),
+        untrackedFiles: current.untrackedFiles,
+      });
     }
-    await gitManager.restoreCheckpoint(target.ref);
+    await gitManager.restoreCheckpoint(target.ref, target.untrackedFiles);
     return {
       restored: target,
       undoCount: undo.length,
@@ -89,9 +100,14 @@ export class SnapshotManager {
 
     if (await gitManager.isRepo()) {
       const current = await gitManager.createCheckpoint(`Undo point before redo (${target.label})`);
-      this.getUndo(workspaceId).push({ ref: current.ref, label: current.label, createdAt: Date.now() });
+      this.getUndo(workspaceId).push({
+        ref: current.ref,
+        label: current.label,
+        createdAt: Date.now(),
+        untrackedFiles: current.untrackedFiles,
+      });
     }
-    await gitManager.restoreCheckpoint(target.ref);
+    await gitManager.restoreCheckpoint(target.ref, target.untrackedFiles);
     return {
       restored: target,
       undoCount: this.getUndo(workspaceId).length,
