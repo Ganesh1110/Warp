@@ -123,7 +123,7 @@ rl.on("line", (line) => {
       const out = (await host.callTool("noisy", "ping", {})) as { ok: boolean };
       expect(out.ok).toBe(true);
     } finally {
-      host.closeAll();
+      await host.closeAllAsync(2000);
     }
   });
 });

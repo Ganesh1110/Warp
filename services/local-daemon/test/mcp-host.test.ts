@@ -8,9 +8,10 @@ import { waitForProcessExit } from "./helpers/process-aliveness.ts";
 const tempDirs: string[] = [];
 const hosts: McpHost[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   while (hosts.length > 0) {
-    hosts.pop()?.closeAll();
+    const h = hosts.pop();
+    if (h) await h.closeAllAsync(2000);
   }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -215,7 +216,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     reg.closeWorkspace(wsA);
     expect(hostB.listServers()[0]?.connected).toBe(true);
 
-    reg.closeAll();
+    await reg.closeAllAsync(2000);
   });
 
   it("terminates MCP server grandchild processes on revoke and invalidates approval on config change", async () => {

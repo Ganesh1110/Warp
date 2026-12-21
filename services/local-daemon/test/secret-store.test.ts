@@ -213,7 +213,7 @@ rl.on("line", (line) => {
       };
       expect(res).toEqual({ secret: "", token: "", allowed: "ok" });
     } finally {
-      host.closeAll();
+      await host.closeAllAsync(2000);
       if (prevSecret === undefined) delete process.env.CODE_AGENT_SECRET_MCP;
       else process.env.CODE_AGENT_SECRET_MCP = prevSecret;
       if (prevToken === undefined) delete process.env.CODE_AGENT_TOKEN;

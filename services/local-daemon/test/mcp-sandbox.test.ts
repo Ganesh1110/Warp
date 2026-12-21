@@ -99,7 +99,7 @@ rl.on("line", async (line) => {
       host.configure(ws, join(ws, "no-global"));
       expect(host.isApproved("probe")).toBe(false);
     } finally {
-      host.closeAll();
+      await host.closeAllAsync(2000);
     }
   });
 });
