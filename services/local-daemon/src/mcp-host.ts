@@ -334,15 +334,33 @@ export class McpHost {
   private readonly approvedGrants = new Map<string, McpApprovalOptions>();
   private configuredWorkspace = "";
   private readonly pendingExits = new Set<Promise<void>>();
+  private readonly pendingExitErrors: string[] = [];
 
   private closeAndTrack(client: StdioMcpClient): void {
     const p = client
       .closeAsync(2000)
-      .catch(() => {})
+      .catch((err) => {
+        this.pendingExitErrors.push(err instanceof Error ? err.message : String(err));
+      })
       .finally(() => {
         this.pendingExits.delete(p);
       });
     this.pendingExits.add(p);
+  }
+
+  async waitForPendingExits(): Promise<string[]> {
+    if (this.pendingExits.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingExits));
+    }
+    if (this.pendingExitErrors.length === 0) return [];
+    const errors = [...this.pendingExitErrors];
+    this.pendingExitErrors.length = 0;
+    return errors;
+  }
+
+  async configureAsync(workspacePath: string, globalConfigDir?: string): Promise<string[]> {
+    this.configure(workspacePath, globalConfigDir);
+    return this.waitForPendingExits();
   }
 
   configure(workspacePath: string, globalConfigDir?: string): void {
@@ -510,9 +528,8 @@ export class McpHost {
         errors.push(err instanceof Error ? err.message : String(err));
       }
     }
-    if (this.pendingExits.size > 0) {
-      await Promise.allSettled(Array.from(this.pendingExits));
-    }
+    const pendingErrors = await this.waitForPendingExits();
+    errors.push(...pendingErrors);
     return errors;
   }
 }
