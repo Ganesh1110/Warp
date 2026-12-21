@@ -40,11 +40,20 @@ Score is the weighted pass rate (0–100) over repeated runs.
 
 ## Capability levels
 
-- `incompatible` — basic completion or streaming fails.
+- `incompatible` — basic completion (`01`) or streaming (`02`) fails.
 - `chat_compatible` — chat/streaming pass.
 - `coding_compatible` — context handling also passes.
 - `tool_compatible` — tool-call and argument categories ≥ 50%.
-- `agent_compatible` — score ≥ 70, multi-step and tool-result ≥ 50%, and tools ok.
+- `agent_compatible` ("Autonomous Coding Ready") — score ≥ 70, `toolOk`, **AND all 7 mandatory capability groups pass with zero missing tests**:
+  1. `streaming` (`02`, `14`)
+  2. `toolCalling` (`03`, `04`, `06`)
+  3. `sequentialTools` (`05`, `07`, `11`)
+  4. `structuredJson` (`12`)
+  5. `longContext` (`08`)
+  6. `cancellationTimeout` (`10`, `13`)
+  7. `errorRecoveryFallback` (`09`)
+
+A high weighted score **never** overrides a failed or missing mandatory capability. Every failed/missing gate is returned in `report.blockingReasons`.
 
 ## Fallback rule
 
