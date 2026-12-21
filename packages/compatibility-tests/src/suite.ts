@@ -87,8 +87,10 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
         [user("Call the echo tool with text set to 'ping'. Do not answer in prose.")],
         { model, tools: [echoTool], maxOutputTokens: 128 },
       );
-      const ok = res.toolCalls.some((c) => c.name === "echo");
-      return { passed: ok, detail: `calls: ${res.toolCalls.map((c) => c.name).join(",") || "none"}` };
+      const call = res.toolCalls.find((c) => c.name === "echo");
+      const args = call ? parseArgs(call) : undefined;
+      const ok = Boolean(call && args?.text === "ping");
+      return { passed: ok, detail: `calls: ${res.toolCalls.map((c) => `${c.name}(${c.arguments})`).join(",") || "none"}` };
     },
   },
   {
@@ -104,7 +106,7 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
       const call = res.toolCalls.find((c) => c.name === "add");
       if (!call) return { passed: false, detail: "no add tool call" };
       const args = parseArgs(call);
-      const ok = Boolean(args) && typeof args?.a === "number" && typeof args?.b === "number";
+      const ok = Boolean(args && args.a === 2 && args.b === 3);
       return { passed: ok, detail: call.arguments };
     },
   },
@@ -117,7 +119,11 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
         [user("Call echo with text 'a' and then call echo again with text 'b'.")],
         { model, tools: [echoTool], maxOutputTokens: 256 },
       );
-      return { passed: res.toolCalls.length >= 2, detail: `count: ${res.toolCalls.length}` };
+      const echoArgs = res.toolCalls
+        .filter((c) => c.name === "echo")
+        .map((c) => parseArgs(c)?.text);
+      const ok = echoArgs.includes("a") && echoArgs.includes("b");
+      return { passed: ok, detail: `count: ${res.toolCalls.length}, args: ${JSON.stringify(echoArgs)}` };
     },
   },
   {
@@ -213,7 +219,11 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
         ],
         { model, maxOutputTokens: 64 },
       );
-      return { passed: res.content.trim().length > 0, detail: res.content.slice(0, 100) };
+      const text = res.content.trim();
+      const meaningful =
+        text.length > 0 &&
+        /find|list|search|check|dir|directory|exist|path|missing|file|create|retry|inspect|locate/i.test(text);
+      return { passed: meaningful, detail: text.slice(0, 100) };
     },
   },
   {
@@ -254,7 +264,8 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
       });
       const ids = res.toolCalls.map((c) => c.id);
       const unique = new Set(ids).size === ids.length;
-      return { passed: unique && res.toolCalls.length >= 1, detail: `ids: ${ids.join(",") || "none"}` };
+      const single = res.toolCalls.length === 1 && res.toolCalls[0]?.name === "echo" && parseArgs(res.toolCalls[0])?.text === "once";
+      return { passed: unique && single, detail: `count: ${res.toolCalls.length}, ids: ${ids.join(",") || "none"}` };
     },
   },
   {
@@ -268,13 +279,9 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
         jsonSchema: { type: "object" },
       });
       try {
-        const cleaned = res.content
-          .trim()
-          .replace(/^```(?:json)?\s*/i, "")
-          .replace(/```$/, "")
-          .trim();
-        const parsed = JSON.parse(cleaned) as Record<string, unknown> | null;
-        const ok = Boolean(parsed && typeof parsed === "object" && parsed.status === "ok");
+        // Require raw JSON output without markdown fences.
+        const parsed = JSON.parse(res.content.trim()) as Record<string, unknown> | null;
+        const ok = Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.status === "ok");
         return { passed: ok, detail: res.content.slice(0, 80) };
       } catch {
         return { passed: false, detail: res.content.slice(0, 80) };
@@ -316,8 +323,10 @@ export const DEFAULT_TESTS: CompatibilityTest[] = [
           maxOutputTokens: 128,
         }),
       );
-      const ok = toolCalls.some((c) => c.name === "echo");
-      return { passed: ok, detail: `calls: ${toolCalls.map((c) => c.name).join(",") || "none"}, finish: ${sawFinish}` };
+      const call = toolCalls.find((c) => c.name === "echo");
+      const args = call ? parseArgs(call) : undefined;
+      const ok = Boolean(sawFinish && call && args?.text === "stream-ping");
+      return { passed: ok, detail: `calls: ${toolCalls.map((c) => `${c.name}(${c.arguments})`).join(",") || "none"}, finish: ${sawFinish}` };
     },
   },
 ];
