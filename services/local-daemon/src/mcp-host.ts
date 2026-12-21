@@ -47,6 +47,7 @@ class StdioMcpClient {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
   private buffer = "";
+  private stderrTail = "";
   private readonly pending = new Map<number, PendingRpc>();
   private initialized = false;
   sandboxed = false;
@@ -88,13 +89,20 @@ class StdioMcpClient {
 
     this.proc.stdout.setEncoding("utf8");
     this.proc.stdout.on("data", (chunk: string) => this.onData(chunk));
-    // Always drain stderr so noisy MCP servers cannot block on a full OS pipe buffer.
-    this.proc.stderr.resume();
-    this.proc.on("exit", () => {
+    // Always drain stderr so noisy MCP servers cannot block on a full OS pipe buffer,
+    // while retaining a small tail for diagnostics if the server exits prematurely.
+    this.proc.stderr.setEncoding("utf8");
+    this.proc.stderr.on("data", (chunk: string) => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-1024);
+    });
+    this.proc.on("exit", (code, signal) => {
       this.initialized = false;
+      const reason = this.stderrTail.trim()
+        ? `MCP server '${this.name}' exited (code=${code}, signal=${signal}): ${this.stderrTail.trim()}`
+        : `MCP server '${this.name}' exited (code=${code}, signal=${signal})`;
       for (const [, p] of this.pending) {
         clearTimeout(p.timer);
-        p.reject(new Error(`MCP server '${this.name}' exited`));
+        p.reject(new Error(reason));
       }
       this.pending.clear();
     });

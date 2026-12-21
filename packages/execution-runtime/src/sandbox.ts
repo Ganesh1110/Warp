@@ -115,19 +115,28 @@ export function wrapSandboxedCommand(
   }
 
   if (platform === "linux" && hasBinary("/usr/bin/bwrap")) {
-    const root = resolve(options.workspaceRoot);
+    const absRoot = resolve(options.workspaceRoot);
+    const root = safeRealpath(absRoot);
+    // Mount order matters: mount `--tmpfs /tmp` and `--dev /dev` BEFORE
+    // binding the workspace root, otherwise `--tmpfs /tmp` hides any workspace
+    // or script located underneath `/tmp` (e.g. CI/test workspaces).
     const bwrapArgs = [
       "--ro-bind",
       "/",
       "/",
+      "--dev",
+      "/dev",
+      "--tmpfs",
+      "/tmp",
       "--bind",
       root,
       root,
-      "--tmpfs",
-      "/tmp",
-      "--dev",
-      "/dev",
     ];
+    if (absRoot !== root) {
+      bwrapArgs.push("--bind", root, absRoot);
+    }
+    // Always apply sensitive read denials AFTER binding the workspace so
+    // credential directories remain masked even if the workspace is `$HOME`.
     for (const sensitive of getSensitiveReadPaths(denyReadPaths)) {
       if (!existsSync(sensitive)) continue;
       try {
@@ -143,7 +152,7 @@ export function wrapSandboxedCommand(
     if (!allowNetwork) {
       bwrapArgs.push("--unshare-net");
     }
-    bwrapArgs.push(command, ...args);
+    bwrapArgs.push("--die-with-parent", "--", command, ...args);
     return {
       command: "/usr/bin/bwrap",
       args: bwrapArgs,

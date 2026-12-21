@@ -31,6 +31,13 @@ describe("OS-level sandbox & NodePtySpawner", () => {
     expect(linux.sandboxed).toBe(true);
     expect(linux.backend).toBe("bwrap");
     expect(linux.args).toContain("--unshare-net");
+    expect(linux.args).toContain("--die-with-parent");
+    // Critical regression check: `--tmpfs /tmp` MUST appear BEFORE `--bind /tmp/ws /tmp/ws`
+    // so bwrap does not hide workspaces or scripts located underneath `/tmp`.
+    const tmpfsIdx = linux.args.indexOf("/tmp");
+    const bindIdx = linux.args.indexOf("--bind");
+    expect(tmpfsIdx).toBeGreaterThan(-1);
+    expect(bindIdx).toBeGreaterThan(tmpfsIdx);
 
     const none = wrapSandboxedCommand("npm", ["test"], {
       workspaceRoot: "/tmp/ws",

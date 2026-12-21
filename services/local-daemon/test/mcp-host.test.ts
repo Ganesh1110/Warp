@@ -162,10 +162,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     mkdirSync(join(wsA, ".agents"), { recursive: true });
     mkdirSync(join(wsB, ".agents"), { recursive: true });
 
-    const serverScript = join(wsA, "reg-mcp.mjs");
-    writeFileSync(
-      serverScript,
-      `
+    const serverCode = `
       let buf = "";
       process.stdin.setEncoding("utf8");
       process.stdin.on("data", (chunk) => {
@@ -183,18 +180,20 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
           }
         }
       });
-      `,
-      "utf8",
-    );
+      `;
+    const serverScriptA = join(wsA, "reg-mcp.mjs");
+    const serverScriptB = join(wsB, "reg-mcp.mjs");
+    writeFileSync(serverScriptA, serverCode, "utf8");
+    writeFileSync(serverScriptB, serverCode, "utf8");
 
     writeFileSync(
       join(wsA, ".agents", "mcp_config.json"),
-      JSON.stringify({ mcpServers: { srvA: { command: process.execPath, args: [serverScript], eager: true } } }),
+      JSON.stringify({ mcpServers: { srvA: { command: process.execPath, args: [serverScriptA], eager: true } } }),
       "utf8",
     );
     writeFileSync(
       join(wsB, ".agents", "mcp_config.json"),
-      JSON.stringify({ mcpServers: { srvB: { command: process.execPath, args: [serverScript], eager: true } } }),
+      JSON.stringify({ mcpServers: { srvB: { command: process.execPath, args: [serverScriptB], eager: true } } }),
       "utf8",
     );
 

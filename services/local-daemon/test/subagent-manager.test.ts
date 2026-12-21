@@ -242,7 +242,7 @@ describe("SubagentManager worktree isolation", () => {
                 id: "term-1",
                 name: "terminal_start",
                 arguments: JSON.stringify({
-                  command: `${JSON.stringify(process.execPath)} ${JSON.stringify(subScript)}`,
+                  command: `${JSON.stringify(process.execPath)} subproc.mjs`,
                 }),
               },
             ],
@@ -337,7 +337,7 @@ describe("SubagentManager worktree isolation", () => {
               {
                 id: "term-stubborn",
                 name: "terminal_start",
-                arguments: JSON.stringify({ command: `${JSON.stringify(process.execPath)} ${JSON.stringify(subScript)}` }),
+                arguments: JSON.stringify({ command: `${JSON.stringify(process.execPath)} stubborn.mjs` }),
               },
             ],
             finishReason: "tool_calls",
