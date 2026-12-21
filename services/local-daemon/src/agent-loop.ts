@@ -733,7 +733,7 @@ export class AgentLoop {
           return;
         }
 
-        const recordToolResult = (call: ModelToolCall, result: { status: string; [key: string]: unknown }) => {
+        const recordToolResult = (call: ModelToolCall, result: { status: string }) => {
           if (result.status !== "completed") batchFailed = true;
           const serialized = JSON.stringify(result);
           session.messages.push({
@@ -763,18 +763,20 @@ export class AgentLoop {
             return;
           }
           const current = response.toolCalls[callIdx];
+          if (!current) break;
           if (PARALLEL_READ_ONLY_TOOLS.has(current.name)) {
             let endIdx = callIdx + 1;
-            while (
-              endIdx < response.toolCalls.length &&
-              PARALLEL_READ_ONLY_TOOLS.has(response.toolCalls[endIdx].name)
-            ) {
+            while (endIdx < response.toolCalls.length) {
+              const next = response.toolCalls[endIdx];
+              if (!next || !PARALLEL_READ_ONLY_TOOLS.has(next.name)) break;
               endIdx += 1;
             }
             const batch = response.toolCalls.slice(callIdx, endIdx);
             const results = await Promise.all(batch.map((c) => this.executeTool(session, c)));
             for (let i = 0; i < batch.length; i += 1) {
-              recordToolResult(batch[i], results[i]);
+              const callItem = batch[i];
+              const resItem = results[i];
+              if (callItem && resItem) recordToolResult(callItem, resItem);
             }
             callIdx = endIdx;
           } else {

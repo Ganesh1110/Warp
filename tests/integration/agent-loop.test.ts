@@ -96,6 +96,8 @@ class FakeDb {
   }
 
   recordToolCall(): void {}
+
+  saveSessionPlan(): void {}
 }
 
 let workspace: string;
