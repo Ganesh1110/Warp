@@ -26,12 +26,45 @@ interface AgentEvent {
   chunk?: string;
   arguments?: unknown;
   durationMs?: number;
+  steps?: { title: string; status: string }[];
+}
+
+function printUsage(): void {
+  console.log(
+    [
+      "Usage: code-agent <command> [options]",
+      "",
+      "Commands:",
+      "  ping                                   Check daemon connectivity",
+      "  status                                 Show daemon status",
+      "  provider:register --json '<cfg>'       Register a model provider",
+      "  provider:list                          List registered providers",
+      "  compat --provider <id> --model <m>     Run model compatibility suite",
+      '  task "<msg>" [--workspace <p>] [--provider <id>] [--model <m>] [--yes]',
+      "  approve --session <id> --call <cid> [--deny]",
+      "  sessions                               List recent agent sessions",
+      "  plan --session <id>                    Show persisted execution plan",
+      "  refs --symbol <name> [--workspace <p>] Find symbol declarations/references",
+      "  deps [--workspace <p>]                 Show dependency graph & cycles",
+      "  revert --file <path> [--workspace <p>] Revert a single file via git",
+      "  undo [--workspace <p>]                 Undo last snapshot",
+      "  redo [--workspace <p>]                 Redo last undone snapshot",
+    ].join("\n"),
+  );
 }
 
 function printEvent(event: AgentEvent): void {
   switch (event.event) {
     case "agent.output.delta":
       process.stdout.write(String(event.text ?? ""));
+      break;
+    case "agent.steps":
+      if (Array.isArray(event.steps) && event.steps.length > 0) {
+        process.stdout.write("\n[plan]\n");
+        for (const s of event.steps) {
+          process.stdout.write(`  [${s.status}] ${s.title}\n`);
+        }
+      }
       break;
     case "agent.tool.started":
       process.stdout.write(`\n[tool] ${event.tool} ${JSON.stringify(event.arguments).slice(0, 140)}\n`);
@@ -134,8 +167,18 @@ async function runTask(client: Client, message: string): Promise<void> {
 
 async function main(): Promise<void> {
   const command = process.argv[2];
+  if (!command || command === "help" || command === "--help" || command === "-h") {
+    printUsage();
+    return;
+  }
   const client = new Client();
   await client.connect();
+
+  const openProject = async (): Promise<{ id: string }> => {
+    const workspacePath = arg("workspace") ?? process.cwd();
+    const res = (await client.request("project.open", { path: workspacePath })) as { project: { id: string } };
+    return res.project;
+  };
 
   try {
     switch (command) {
@@ -178,10 +221,48 @@ async function main(): Promise<void> {
         await runTask(client, message);
         break;
       }
+      case "sessions":
+        console.log(JSON.stringify(await client.request("session.list"), null, 2));
+        break;
+      case "plan": {
+        const sessionId = arg("session");
+        if (!sessionId) throw new Error("--session <id> is required");
+        const res = (await client.request("session.get", { sessionId })) as { plan?: unknown };
+        console.log(JSON.stringify(res.plan ?? null, null, 2));
+        break;
+      }
+      case "refs": {
+        const symbol = arg("symbol");
+        if (!symbol) throw new Error("--symbol <name> is required");
+        const project = await openProject();
+        console.log(JSON.stringify(await client.request("project.findReferences", { projectId: project.id, symbol }), null, 2));
+        break;
+      }
+      case "deps": {
+        const project = await openProject();
+        console.log(JSON.stringify(await client.request("project.dependencies", { projectId: project.id }), null, 2));
+        break;
+      }
+      case "revert": {
+        const filePath = arg("file");
+        if (!filePath) throw new Error("--file <path> is required");
+        const project = await openProject();
+        console.log(JSON.stringify(await client.request("project.revertFile", { projectId: project.id, path: filePath }), null, 2));
+        break;
+      }
+      case "undo": {
+        const project = await openProject();
+        console.log(JSON.stringify(await client.request("project.undo", { projectId: project.id }), null, 2));
+        break;
+      }
+      case "redo": {
+        const project = await openProject();
+        console.log(JSON.stringify(await client.request("project.redo", { projectId: project.id }), null, 2));
+        break;
+      }
       default:
-        console.log(
-          "Usage: code-agent <ping|status|provider:register|provider:list|compat|task|approve>",
-        );
+        printUsage();
+        process.exitCode = 1;
     }
   } finally {
     client.close();
