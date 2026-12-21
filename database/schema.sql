@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   title TEXT,
   provider_id TEXT,
   model TEXT,
+  policy_mode TEXT DEFAULT 'review',
   status TEXT NOT NULL DEFAULT 'idle',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -37,6 +38,8 @@ CREATE TABLE IF NOT EXISTS messages (
   content TEXT NOT NULL,
   tool_call_id TEXT,
   name TEXT,
+  tool_calls_json TEXT,
+  images_json TEXT,
   created_at INTEGER NOT NULL,
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );

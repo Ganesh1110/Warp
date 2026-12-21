@@ -11,6 +11,7 @@ export interface SessionRow {
   title: string | null;
   provider_id: string | null;
   model: string | null;
+  policy_mode: string | null;
   status: string;
   created_at: number;
   updated_at: number;
@@ -23,6 +24,8 @@ export interface MessageRow {
   content: string;
   tool_call_id: string | null;
   name: string | null;
+  tool_calls_json: string | null;
+  images_json: string | null;
   created_at: number;
 }
 
@@ -41,6 +44,20 @@ export class Database {
   private applySchema(): void {
     const schema = readFileSync(SCHEMA_PATH, "utf8");
     this.db.exec(schema);
+    this.applyMigrations();
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  private applyMigrations(): void {
+    this.ensureColumn("sessions", "policy_mode", "TEXT DEFAULT 'review'");
+    this.ensureColumn("messages", "tool_calls_json", "TEXT");
+    this.ensureColumn("messages", "images_json", "TEXT");
   }
 
   private now(): number {
@@ -83,15 +100,30 @@ export class Database {
     }));
   }
 
-  createSession(input: { workspaceId: string; title?: string; providerId?: string; model?: string }): SessionRow {
+  createSession(input: {
+    workspaceId: string;
+    title?: string;
+    providerId?: string;
+    model?: string;
+    policyMode?: string;
+  }): SessionRow {
     const id = randomUUID();
     const ts = this.now();
     this.db
       .prepare(
-        `INSERT INTO sessions (id, workspace_id, title, provider_id, model, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'idle', ?, ?)`,
+        `INSERT INTO sessions (id, workspace_id, title, provider_id, model, policy_mode, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?)`,
       )
-      .run(id, input.workspaceId, input.title ?? "Untitled session", input.providerId ?? null, input.model ?? null, ts, ts);
+      .run(
+        id,
+        input.workspaceId,
+        input.title ?? "Untitled session",
+        input.providerId ?? null,
+        input.model ?? null,
+        input.policyMode ?? "review",
+        ts,
+        ts,
+      );
     return this.getSession(id) as SessionRow;
   }
 
@@ -103,6 +135,10 @@ export class Database {
     this.db.prepare(`UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?`).run(status, this.now(), id);
   }
 
+  updateSessionPolicyMode(id: string, policyMode: string): void {
+    this.db.prepare(`UPDATE sessions SET policy_mode = ?, updated_at = ? WHERE id = ?`).run(policyMode, this.now(), id);
+  }
+
   listSessions(): SessionRow[] {
     return this.db.prepare(`SELECT * FROM sessions ORDER BY updated_at DESC`).all() as unknown as SessionRow[];
   }
@@ -112,15 +148,35 @@ export class Database {
     return res.changes > 0;
   }
 
-  appendMessage(input: { sessionId: string; role: string; content: string; toolCallId?: string; name?: string }): MessageRow {
+  appendMessage(input: {
+    sessionId: string;
+    role: string;
+    content: string;
+    toolCallId?: string;
+    name?: string;
+    toolCalls?: unknown;
+    images?: unknown;
+  }): MessageRow {
     const id = randomUUID();
     const ts = this.now();
+    const toolCallsJson = input.toolCalls ? JSON.stringify(input.toolCalls) : null;
+    const imagesJson = input.images ? JSON.stringify(input.images) : null;
     this.db
       .prepare(
-        `INSERT INTO messages (id, session_id, role, content, tool_call_id, name, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, session_id, role, content, tool_call_id, name, tool_calls_json, images_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, input.sessionId, input.role, input.content, input.toolCallId ?? null, input.name ?? null, ts);
+      .run(
+        id,
+        input.sessionId,
+        input.role,
+        input.content,
+        input.toolCallId ?? null,
+        input.name ?? null,
+        toolCallsJson,
+        imagesJson,
+        ts,
+      );
     this.db.prepare(`UPDATE sessions SET updated_at = ? WHERE id = ?`).run(ts, input.sessionId);
     return {
       id,
@@ -129,6 +185,8 @@ export class Database {
       content: input.content,
       tool_call_id: input.toolCallId ?? null,
       name: input.name ?? null,
+      tool_calls_json: toolCallsJson,
+      images_json: imagesJson,
       created_at: ts,
     };
   }

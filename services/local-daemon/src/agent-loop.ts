@@ -399,15 +399,38 @@ export class AgentLoop {
     if (session && (session.status === "running" || session.status === "awaiting_approval")) {
       throw new Error(`Session ${session.id} is already ${session.status}. Cancel it before starting a new turn.`);
     }
+    let effectivePolicyMode: ExecutionPolicyMode = policyMode;
     if (sessionId && !session) {
       const row = this.deps.db.getSession(sessionId);
       if (!row) throw new Error(`Unknown session: ${sessionId}`);
-      const history = this.deps.db.listMessages(sessionId).map((m) => ({
-        role: m.role as ChatMessage["role"],
-        content: m.content,
-        toolCallId: m.tool_call_id ?? undefined,
-        name: m.name ?? undefined,
-      }));
+      if (!input.policyMode && (row.policy_mode === "turbo" || row.policy_mode === "auto" || row.policy_mode === "review")) {
+        effectivePolicyMode = row.policy_mode;
+      }
+      const history: ChatMessage[] = this.deps.db.listMessages(sessionId).map((m) => {
+        const msg: ChatMessage = {
+          role: m.role as ChatMessage["role"],
+          content: m.content,
+          toolCallId: m.tool_call_id ?? undefined,
+          name: m.name ?? undefined,
+        };
+        if (m.tool_calls_json) {
+          try {
+            const parsed = JSON.parse(m.tool_calls_json);
+            if (Array.isArray(parsed) && parsed.length > 0) msg.toolCalls = parsed as ModelToolCall[];
+          } catch {
+            // Ignore malformed persisted tool calls
+          }
+        }
+        if (m.images_json) {
+          try {
+            const parsed = JSON.parse(m.images_json);
+            if (Array.isArray(parsed) && parsed.length > 0) msg.images = parsed as ImageAttachment[];
+          } catch {
+            // Ignore malformed persisted images
+          }
+        }
+        return msg;
+      });
       session = this.createSessionState({
         id: sessionId,
         workspace,
@@ -418,7 +441,7 @@ export class AgentLoop {
         maxRetries,
         retryDelayMs,
         mode,
-        policyMode,
+        policyMode: effectivePolicyMode,
         customizations,
         messages: [{ role: "system", content: systemPrompt(workspace, mode, customizations, fullContext) }, ...history],
       });
@@ -430,6 +453,7 @@ export class AgentLoop {
         title: input.message.slice(0, 60),
         providerId: input.providerId,
         model: input.model,
+        policyMode: effectivePolicyMode,
       });
       sessionId = row.id;
       session = this.createSessionState({
@@ -442,7 +466,7 @@ export class AgentLoop {
         maxRetries,
         retryDelayMs,
         mode,
-        policyMode,
+        policyMode: effectivePolicyMode,
         customizations,
         messages: [{ role: "system", content: systemPrompt(workspace, mode, customizations, fullContext) }],
       });
@@ -455,7 +479,9 @@ export class AgentLoop {
     session.maxRetries = maxRetries;
     session.retryDelayMs = retryDelayMs;
     session.mode = mode;
-    session.policyMode = policyMode;
+    session.policyMode = effectivePolicyMode;
+    session.runtime.executor.setPolicy(policyForMode(effectivePolicyMode));
+    this.deps.db.updateSessionPolicyMode?.(session.id, effectivePolicyMode);
     session.customizations = customizations;
     if (session.messages[0]?.role === "system") {
       session.messages[0].content = systemPrompt(workspace, mode, customizations, fullContext);
@@ -471,7 +497,12 @@ export class AgentLoop {
       ...(input.images?.length ? { images: input.images } : {}),
     };
     session.messages.push(userMessage);
-    this.deps.db.appendMessage({ sessionId: session.id, role: "user", content: finalPrompt });
+    this.deps.db.appendMessage({
+      sessionId: session.id,
+      role: "user",
+      content: finalPrompt,
+      images: input.images?.length ? input.images : undefined,
+    });
 
     this.deps.emit({ event: "agent.started", sessionId: session.id });
     this.emitCompatibilityNotice(session.id, input.providerId, input.model, mode, fallbacks);
@@ -666,7 +697,12 @@ export class AgentLoop {
         }
 
         session.messages.push({ role: "assistant", content: response.content, toolCalls: response.toolCalls });
-        this.deps.db.appendMessage({ sessionId: session.id, role: "assistant", content: response.content });
+        this.deps.db.appendMessage({
+          sessionId: session.id,
+          role: "assistant",
+          content: response.content,
+          toolCalls: response.toolCalls,
+        });
 
         let batchFailed = false;
         const batchSignature = response.toolCalls.map((c) => `${c.name}:${c.arguments}`).join("|");
