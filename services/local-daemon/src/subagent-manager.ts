@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ChatMessage, DaemonEvent, ModelProvider, ToolName } from "@code-agent/agent-contracts";
-import { createExecutionRuntime, type ExecutionRuntime } from "@code-agent/execution-runtime";
+import { createExecutionRuntime, type ExecutionRuntime, type WorkspaceTrustLevel } from "@code-agent/execution-runtime";
 
 const execFileAsync = promisify(execFile);
 
@@ -44,6 +44,7 @@ export interface LaunchSubagentInput {
   parentWorkspacePath: string;
   parentWorkspaceId: string;
   parentPolicyMode?: "review" | "auto" | "turbo";
+  trustLevel?: WorkspaceTrustLevel;
   provider: ModelProvider;
   model: string;
   role: string;
@@ -159,6 +160,7 @@ export class SubagentManager {
         workspaceRoot: record.workspacePath,
         workspaceId: subWorkspaceId,
         policy: subagentPolicy,
+        sandbox: { trustLevel: input.trustLevel ?? "untrusted" },
       });
       this.runtimes.set(record.id, runtime);
 

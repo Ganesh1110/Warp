@@ -67,7 +67,11 @@ describe("P0-4: Process lifecycle & graceful shutdown", () => {
     };
     await daemon.dispatch({
       method: "terminal.exec",
-      params: { projectId: proj.project.id, command: "sleep 30" },
+      params: {
+        projectId: proj.project.id,
+        command: `${JSON.stringify(process.execPath)} -e "setInterval(()=>{}, 1000)"`,
+        trustLevel: process.platform === "win32" ? "trusted" : "untrusted",
+      },
     });
 
     const res = await daemon.stop();
@@ -100,7 +104,15 @@ rl.on("line", (line) => {
     );
     writeFileSync(
       join(ws, "mcp_config.json"),
-      JSON.stringify({ mcpServers: { noisy: { command: process.execPath, args: [script] } } }),
+      JSON.stringify({
+        mcpServers: {
+          noisy: {
+            command: process.execPath,
+            args: [script],
+            trustLevel: process.platform === "win32" ? "trusted" : "untrusted",
+          },
+        },
+      }),
       "utf8",
     );
 

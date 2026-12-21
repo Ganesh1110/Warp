@@ -120,6 +120,7 @@ describe("P0-2: Execution security & containment", () => {
       workspaceRoot: ws,
       workspaceId: "ws-sb",
       policy: { "process.exec": "allow" },
+      sandbox: { trustLevel: process.platform === "win32" ? "trusted" : "untrusted" },
     });
 
     const res = await rt.executor.execute(
@@ -136,6 +137,9 @@ describe("P0-2: Execution security & containment", () => {
     expect(typeof data.sandboxed).toBe("boolean");
     if (process.platform === "darwin") {
       expect(data.sandboxBackend).toBe("seatbelt");
+    } else if (process.platform === "win32") {
+      expect(data.sandboxed).toBe(false);
+      expect(data.sandboxBackend).toBe("none");
     }
     await rt.processManager.stopAll();
   });
