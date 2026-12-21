@@ -11,5 +11,7 @@ contextBridge.exposeInMainWorld("codeAgent", {
     ipcRenderer.on("app:update-state", listener);
     return () => ipcRenderer.removeListener("app:update-state", listener);
   },
+  confirmUninstall: () => ipcRenderer.invoke("uninstall:confirm"),
+  performUninstall: (keepData) => ipcRenderer.invoke("uninstall:perform", Boolean(keepData)),
   platform: process.platform,
 });

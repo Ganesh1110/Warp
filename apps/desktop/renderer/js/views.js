@@ -123,7 +123,7 @@
                            </div>
                            <div class="activity-row-right">
                              <span class="status-badge ${escapeHtml(st)}">${escapeHtml(st.replace("_", " "))}</span>
-                             <span class="pill-meta tabular-nums">${CA.formatRelativeTime(s.updated_at || s.created_at)}</span>
+                             <span class="pill-meta tabular-nums">${CA.formatRelative(s.updated_at || s.created_at)}</span>
                            </div>
                          </div>
                        `;

@@ -221,23 +221,13 @@
 
   // ── Uninstall ───────────────────────────────────────────────────────────────
   async function handleUninstall() {
-    const result = await window.electron.ipcRenderer.sendSync(
-      "uninstall:confirm",
-      {}
-    );
-    if (result) {
-      // User chose "Delete Data" - proceed with uninstall
-      const confirmUninstall = await window.electron.ipcRenderer.sendSync(
-        "uninstall:perform",
-        false
-      );
-      if (confirmUninstall.success) {
-        window.electron.app.quit();
-      }
-    } else {
-      // User chose "Keep Data" - just quit without deleting
-      window.electron.app.quit();
+    if (!window.codeAgent?.confirmUninstall || !window.codeAgent?.performUninstall) {
+      toast("Uninstall is only available in the desktop app.", "warn");
+      return;
     }
+    const choice = await window.codeAgent.confirmUninstall();
+    if (!choice || choice.action === "cancel") return;
+    await window.codeAgent.performUninstall(Boolean(choice.keepData));
   }
 
 // ── Topbar & Status Bar Sync ──────────────────────────────────────────────

@@ -257,7 +257,7 @@
                        <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
                          <span class="status-badge ${escapeHtml(st)}">${escapeHtml(st.replace("_", " "))}</span>
                          <span class="truncate" style="font-weight:var(--fw-medium);">${escapeHtml(s.title || s.id)}</span>
-                         <span class="pill-meta mono tabular-nums">${CA.formatRelativeTime(s.updated_at || s.created_at)}</span>
+                         <span class="pill-meta mono tabular-nums">${CA.formatRelative(s.updated_at || s.created_at)}</span>
                        </div>
                        <button type="button" class="btn-secondary-sm" data-hist-open="${escapeHtml(s.id)}">Open Session</button>
                      </div>

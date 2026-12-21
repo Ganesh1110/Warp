@@ -57,6 +57,7 @@
     if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
     return new Date(ts).toLocaleDateString();
   };
+  CA.formatRelativeTime = CA.formatRelative;
 
   CA.copyText = async (text) => {
     try {

@@ -145,18 +145,22 @@ function stopBundledDaemon() {
 }
 
 async function performUninstall(keepData) {
+  stopBundledDaemon();
+  const shouldKeepData = Boolean(keepData);
   const dbPath = path.join(app.getPath("userData"), "code-agent.db");
-  if (!keepData && fs.existsSync(dbPath)) {
-    fs.unlinkSync(dbPath);
+  if (!shouldKeepData) {
+    for (const candidate of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+      if (fs.existsSync(candidate)) {
+        fs.unlinkSync(candidate);
+      }
+    }
     console.log("[uninstall] deleted database at", dbPath);
+    const cacheDir = path.join(app.getPath("cache"), "code-agent");
+    if (fs.existsSync(cacheDir)) {
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+      console.log("[uninstall] deleted cache at", cacheDir);
+    }
   }
-  // Also clear other user data caches if needed
-  const cacheDir = path.join(app.getPath("cache"), "code-agent");
-  if (fs.existsSync(cacheDir)) {
-    fs.rmSync(cacheDir, { recursive: true });
-    console.log("[uninstall] deleted cache at", cacheDir);
-  }
-  // Quit the app
   app.quit();
 }
 
@@ -306,19 +310,21 @@ ipcMain.handle("uninstall:confirm", async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const result = await dialog.showMessageBox(win || undefined, {
     type: "question",
-    buttons: ["Keep Data", "Delete Data"],
+    buttons: ["Keep Data", "Delete Data", "Cancel"],
     defaultId: 0,
-    cancelId: 1,
+    cancelId: 2,
     title: "Uninstall Warp",
     message: "Do you want to remove your application data (databases, settings, cache)?",
-    detail: "Your projects and chat history will be preserved if you choose to keep data, but all application state will be reset.",
+    detail: "Your projects and chat history will be preserved if you choose to keep data.",
   });
-  return result.response; // true = Delete Data, false = Keep Data
+  if (result.response === 0) return { action: "keep", keepData: true };
+  if (result.response === 1) return { action: "delete", keepData: false };
+  return { action: "cancel", keepData: true };
 });
 
-ipcMain.handle("uninstall:perform", async (event, keepData) => {
+ipcMain.handle("uninstall:perform", async (_event, keepData) => {
   await performUninstall(keepData);
-  return { success: true };
+  return { success: true, keepData: Boolean(keepData) };
 });
 
 ipcMain.handle("dialog:openDirectory", async (event) => {
