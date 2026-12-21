@@ -4,6 +4,7 @@ import { createExecutionRuntime, TOOL_DEFINITIONS, type ExecutionRuntime } from 
 import type { ApprovalContext } from "@code-agent/execution-runtime";
 import { extractApprovalPrefix, type PermissionPolicy } from "@code-agent/permission-engine";
 import { verifyWebPage } from "./browser-tool.ts";
+import { findSymbolReferences } from "./code-intelligence.ts";
 import { compactMessages } from "./compaction.ts";
 import { discoverCustomizations, formatCustomizationsPrompt, type CustomizationBundle } from "./customizations.ts";
 import type { Database } from "./db.ts";
@@ -144,6 +145,23 @@ const REPO_MAP_TOOL_DEF = {
   },
 };
 
+const FIND_REFERENCES_TOOL_DEF = {
+  type: "function",
+  function: {
+    name: "find_references",
+    description: "Find declarations and references to a symbol (function, class, type, variable) across the workspace using AST analysis for JS/TS and word-boundary search for other languages.",
+    parameters: {
+      type: "object",
+      properties: {
+        symbol: { type: "string", description: "Exact identifier name to search for." },
+        path: { type: "string", description: "Optional subdirectory relative to workspace root." },
+        maxResults: { type: "integer", description: "Optional max results (default 100)." },
+      },
+      required: ["symbol"],
+    },
+  },
+};
+
 const GET_DIAGNOSTICS_TOOL_DEF = {
   type: "function",
   function: {
@@ -278,6 +296,7 @@ const MODEL_TOOLS = [
   DELEGATE_TOOL_DEF,
   LOAD_SKILL_TOOL_DEF,
   REPO_MAP_TOOL_DEF,
+  FIND_REFERENCES_TOOL_DEF,
   GET_DIAGNOSTICS_TOOL_DEF,
   UPDATE_FOCUS_TOOL_DEF,
   UPDATE_STEPS_TOOL_DEF,
@@ -294,6 +313,7 @@ const PARALLEL_READ_ONLY_TOOLS = new Set([
   "git_status",
   "git_diff",
   "repo_map",
+  "find_references",
   "get_diagnostics",
   "load_skill",
 ]);
@@ -307,6 +327,7 @@ const PLAN_MODE_TOOL_NAMES = new Set([
   "delegate_task",
   "load_skill",
   "repo_map",
+  "find_references",
   "get_diagnostics",
   "update_focus",
   "update_steps",
@@ -1073,6 +1094,18 @@ export class AgentLoop {
       const mapRes = generateRepoMap({ workspacePath: session.workspace.path, subPath, query, maxChars });
       const res = { callId: call.id, tool: "repo_map", status: "completed" as const, ...mapRes, durationMs: Date.now() - started };
       this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "repo_map", status: "completed", durationMs: res.durationMs, result: res });
+      return res;
+    }
+
+    if (call.name === "find_references") {
+      const started = Date.now();
+      const symbol = typeof args.symbol === "string" ? args.symbol : "";
+      const subPath = typeof args.path === "string" ? args.path : undefined;
+      const maxResults = typeof args.maxResults === "number" ? args.maxResults : undefined;
+      this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "find_references", arguments: args });
+      const refRes = findSymbolReferences({ workspacePath: session.workspace.path, symbol, subPath, maxResults });
+      const res = { callId: call.id, tool: "find_references", status: "completed" as const, ...refRes, durationMs: Date.now() - started };
+      this.deps.emit({ event: "agent.tool.finished", sessionId: session.id, callId: call.id, tool: "find_references", status: "completed", durationMs: res.durationMs, result: res });
       return res;
     }
 

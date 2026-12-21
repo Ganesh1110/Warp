@@ -8,6 +8,7 @@ import { ChildProcessSpawner, FileTools, GitManager, ProcessManager, TOOL_DEFINI
 import { evaluate, resolveWithinWorkspace } from "@code-agent/permission-engine";
 import { DEFAULT_TESTS, runCompatibilitySuite } from "@code-agent/compatibility-tests";
 import { Database } from "./db.ts";
+import { analyzeDependencies, findSymbolReferences } from "./code-intelligence.ts";
 import { getWorkspaceDiagnostics } from "./diagnostics.ts";
 import { McpHostRegistry } from "./mcp-host.ts";
 import { WorkspaceManager } from "./workspace-manager.ts";
@@ -431,6 +432,27 @@ export class DaemonServer {
         if (!project) throw new Error("Project not found");
         const files = Array.isArray(params.files) ? params.files.filter((f): f is string => typeof f === "string") : undefined;
         return getWorkspaceDiagnostics(project.rootPath, files);
+      }
+      case "project.findReferences": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        const symbol = String(params.symbol ?? "").trim();
+        if (!symbol) throw new Error("Symbol name is required");
+        return findSymbolReferences({
+          workspacePath: project.rootPath,
+          symbol,
+          subPath: typeof params.subPath === "string" ? params.subPath : undefined,
+          maxResults: typeof params.maxResults === "number" ? params.maxResults : undefined,
+        });
+      }
+      case "project.dependencies": {
+        const project = this.db.getProject(String(params.projectId));
+        if (!project) throw new Error("Project not found");
+        return analyzeDependencies({
+          workspacePath: project.rootPath,
+          subPath: typeof params.subPath === "string" ? params.subPath : undefined,
+          maxFiles: typeof params.maxFiles === "number" ? params.maxFiles : undefined,
+        });
       }
       case "terminal.exec": {
         const project = this.db.getProject(String(params.projectId));
