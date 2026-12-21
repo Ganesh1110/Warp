@@ -1,16 +1,18 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { NodePtySpawner, wrapSandboxedCommand } from "../src/index.ts";
 
 describe("OS-level sandbox & NodePtySpawner", () => {
   it("wraps commands with seatbelt on darwin and bwrap on linux and includes sensitive read denials", () => {
+    const sampleWs = join(tmpdir(), "warp-sample-ws");
+    const sampleSensitive = join(tmpdir(), "sensitive-dummy");
     const mac = wrapSandboxedCommand("npm", ["test"], {
-      workspaceRoot: "/tmp/ws",
+      workspaceRoot: sampleWs,
       allowNetwork: false,
-      denyReadPaths: ["/tmp/sensitive-dummy"],
+      denyReadPaths: [sampleSensitive],
       platform: "darwin",
       hasBinary: (p) => p === "/usr/bin/sandbox-exec",
     });
@@ -20,10 +22,10 @@ describe("OS-level sandbox & NodePtySpawner", () => {
     expect(mac.args[1]).toContain("(deny network*)");
     expect(mac.args[1]).toContain("(deny file-read*");
     expect(mac.args[1]).toContain(".ssh");
-    expect(mac.args[1]).toContain("/tmp/sensitive-dummy");
+    expect(mac.args[1]).toContain(resolve(sampleSensitive));
 
     const linux = wrapSandboxedCommand("npm", ["test"], {
-      workspaceRoot: "/tmp/ws",
+      workspaceRoot: sampleWs,
       allowNetwork: false,
       platform: "linux",
       hasBinary: (p) => p === "/usr/bin/bwrap",
@@ -32,7 +34,7 @@ describe("OS-level sandbox & NodePtySpawner", () => {
     expect(linux.backend).toBe("bwrap");
     expect(linux.args).toContain("--unshare-net");
     expect(linux.args).toContain("--die-with-parent");
-    // Critical regression check: `--tmpfs /tmp` MUST appear BEFORE `--bind /tmp/ws /tmp/ws`
+    // Critical regression check: `--tmpfs /tmp` MUST appear BEFORE `--bind <ws> <ws>`
     // so bwrap does not hide workspaces or scripts located underneath `/tmp`.
     const tmpfsIdx = linux.args.indexOf("/tmp");
     const bindIdx = linux.args.indexOf("--bind");
@@ -40,7 +42,7 @@ describe("OS-level sandbox & NodePtySpawner", () => {
     expect(bindIdx).toBeGreaterThan(tmpfsIdx);
 
     const none = wrapSandboxedCommand("npm", ["test"], {
-      workspaceRoot: "/tmp/ws",
+      workspaceRoot: sampleWs,
       platform: "win32",
     });
     expect(none.sandboxed).toBe(false);

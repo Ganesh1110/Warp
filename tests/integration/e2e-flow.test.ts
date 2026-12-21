@@ -131,7 +131,7 @@ describe("Warp E2E flow", () => {
     expect(events.some((e) => e.event === "agent.focus" && e.focus === "Writing typed helper")).toBe(true);
     expect(events.some((e) => e.event === "agent.steps")).toBe(true);
     expect(events.some((e) => e.event === "agent.completed")).toBe(true);
-    expect(readFileSync(join(repo, "src/app.ts"), "utf8")).toBe("export const num: number = 42;\n");
+    expect(readFileSync(join(repo, "src/app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const num: number = 42;\n");
 
     const map = generateRepoMap({ workspacePath: repo });
     expect(map.map).toContain("src/app.ts:");
@@ -145,7 +145,7 @@ describe("Warp E2E flow", () => {
 
     const redoRes = await snapshots.redo(ws.id, gm);
     expect(redoRes).not.toBeNull();
-    expect(readFileSync(join(repo, "src/app.ts"), "utf8")).toBe("export const num: number = 42;\n");
+    expect(readFileSync(join(repo, "src/app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const num: number = 42;\n");
 
     db.close();
   });

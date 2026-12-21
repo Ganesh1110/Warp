@@ -39,13 +39,13 @@ describe("SnapshotManager undo/redo", () => {
     expect(undoRes).not.toBeNull();
     expect(undoRes?.undoCount).toBe(0);
     expect(undoRes?.redoCount).toBe(1);
-    expect(readFileSync(join(repo, "app.ts"), "utf8")).toBe("export const v = 1;\n");
+    expect(readFileSync(join(repo, "app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const v = 1;\n");
 
     // Redo back to v = 2
     const redoRes = await snapshots.redo("w1", gm);
     expect(redoRes).not.toBeNull();
     expect(redoRes?.undoCount).toBe(1);
     expect(redoRes?.redoCount).toBe(0);
-    expect(readFileSync(join(repo, "app.ts"), "utf8")).toBe("export const v = 2;\n");
+    expect(readFileSync(join(repo, "app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const v = 2;\n");
   });
 });
