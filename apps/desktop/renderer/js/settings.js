@@ -37,15 +37,33 @@
             <div class="list-item-sub mono truncate">${escapeHtml(p.baseUrl)} · default: ${escapeHtml(model || "—")}</div>
             <div class="info-row" style="margin-top:6px;">
               <span class="list-item-sub mono">${escapeHtml(keyStatus)}</span>
-              <div style="display:flex; gap:6px;">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
                 <button type="button" class="msg-action-btn" data-cfg-health="${escapeHtml(p.id)}">Test Health</button>
                 ${model ? `<button type="button" class="msg-action-btn" data-cfg-compat="${escapeHtml(compatKey)}">Run Compat</button>` : ""}
+                <button type="button" class="msg-action-btn" data-cfg-edit-key="${escapeHtml(p.id)}">${p.apiKeyRef ? "Edit Key" : "Set Key"}</button>
+                ${p.apiKeyRef ? `<button type="button" class="msg-action-btn" data-cfg-del-key="${escapeHtml(p.id)}">Delete Key</button>` : ""}
+                <button type="button" class="msg-action-btn" data-cfg-del-provider="${escapeHtml(p.id)}">Delete</button>
               </div>
+            </div>
+            <div class="info-row" data-cfg-key-editor="${escapeHtml(p.id)}" style="display:none; margin-top:6px; gap:6px;">
+              <input type="password" class="input" placeholder="Enter new API key…" data-cfg-key-input="${escapeHtml(p.id)}" style="flex:1; min-width:140px; padding:4px 8px; font-size:12px;" />
+              <button type="button" class="msg-action-btn" data-cfg-key-save="${escapeHtml(p.id)}">Save</button>
+              <button type="button" class="msg-action-btn" data-cfg-key-cancel="${escapeHtml(p.id)}">Cancel</button>
             </div>
           </div>
         `;
       })
       .join("");
+
+    const refreshProviders = async () => {
+      try {
+        const list = await rpc.call("provider.list");
+        if (Array.isArray(list)) state.providers = list;
+      } catch {}
+      renderChrome?.();
+      renderRightPanel?.();
+      renderSettingsProviders(deps);
+    };
 
     el.querySelectorAll("[data-cfg-health]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -81,6 +99,82 @@
           toast(`Compat failed: ${err.message}`, "error");
         } finally {
           renderSettingsProviders(deps);
+        }
+      });
+    });
+
+    el.querySelectorAll("[data-cfg-edit-key]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.cfgEditKey;
+        const editor = el.querySelector(`[data-cfg-key-editor="${id}"]`);
+        const input = el.querySelector(`[data-cfg-key-input="${id}"]`);
+        if (editor) editor.style.display = "flex";
+        input?.focus();
+      });
+    });
+
+    el.querySelectorAll("[data-cfg-key-cancel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.cfgKeyCancel;
+        const editor = el.querySelector(`[data-cfg-key-editor="${id}"]`);
+        const input = el.querySelector(`[data-cfg-key-input="${id}"]`);
+        if (input) input.value = "";
+        if (editor) editor.style.display = "none";
+      });
+    });
+
+    el.querySelectorAll("[data-cfg-key-save]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.cfgKeySave;
+        const input = el.querySelector(`[data-cfg-key-input="${id}"]`);
+        const apiKey = String(input?.value || "").trim();
+        if (!apiKey) {
+          toast("Enter an API key before saving.", "warn");
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await rpc.call("provider.setApiKey", { providerId: id, apiKey });
+          if (input) input.value = "";
+          toast(`Updated API key for ${id}`, "ok");
+          await refreshProviders();
+        } catch (err) {
+          toast(`Failed to update API key: ${err.message}`, "error");
+          btn.disabled = false;
+        }
+      });
+    });
+
+    el.querySelectorAll("[data-cfg-del-key]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.cfgDelKey;
+        if (!window.confirm(`Delete the stored API key for "${id}"?`)) return;
+        btn.disabled = true;
+        try {
+          await rpc.call("provider.deleteApiKey", { providerId: id });
+          delete state.providerHealth[id];
+          toast(`Deleted API key for ${id}`, "ok");
+          await refreshProviders();
+        } catch (err) {
+          toast(`Failed to delete API key: ${err.message}`, "error");
+          btn.disabled = false;
+        }
+      });
+    });
+
+    el.querySelectorAll("[data-cfg-del-provider]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.cfgDelProvider;
+        if (!window.confirm(`Remove provider "${id}" and its stored API key?`)) return;
+        btn.disabled = true;
+        try {
+          await rpc.call("provider.delete", { providerId: id });
+          delete state.providerHealth[id];
+          toast(`Removed provider ${id}`, "ok");
+          await refreshProviders();
+        } catch (err) {
+          toast(`Failed to remove provider: ${err.message}`, "error");
+          btn.disabled = false;
         }
       });
     });

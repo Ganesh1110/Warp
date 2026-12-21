@@ -10,6 +10,7 @@ vi.mock("node:sqlite", async () => {
 });
 
 import * as executionRuntime from "@code-agent/execution-runtime";
+import { createMemorySecretBackend } from "../src/secret-store.ts";
 import { DaemonServer } from "../src/server.ts";
 
 const tempDirs: string[] = [];
@@ -131,5 +132,59 @@ describe("M2-5: DaemonServer auth & RPC security boundaries", () => {
     } finally {
       wrapSpy.mockRestore();
     }
+  });
+
+  it("supports provider.setApiKey, provider.deleteApiKey, and provider.delete", async () => {
+    const secretBackend = createMemorySecretBackend();
+    const server = new DaemonServer({
+      port: 43000 + Math.floor(Math.random() * 10000),
+      token: "srv-provider-token",
+      dbPath: ":memory:",
+      secretBackend,
+      log: () => {},
+    });
+    servers.push(server);
+
+    await server.dispatch({
+      method: "provider.register",
+      params: {
+        config: {
+          id: "test-cloud",
+          kind: "openai-compatible",
+          label: "Test Cloud",
+          baseUrl: "https://example.invalid/v1",
+          model: "test-model",
+        },
+        apiKey: "sk-initial-key",
+      },
+    });
+    expect(secretBackend.get("CODE_AGENT_SECRET_TEST_CLOUD")).toBe("sk-initial-key");
+
+    // Rotate / edit key
+    const setRes = (await server.dispatch({
+      method: "provider.setApiKey",
+      params: { providerId: "test-cloud", apiKey: "sk-rotated-key" },
+    })) as { ok: boolean; apiKeyRef: string };
+    expect(setRes.ok).toBe(true);
+    expect(secretBackend.get("CODE_AGENT_SECRET_TEST_CLOUD")).toBe("sk-rotated-key");
+
+    // Delete key while keeping provider
+    const delKeyRes = (await server.dispatch({
+      method: "provider.deleteApiKey",
+      params: { providerId: "test-cloud" },
+    })) as { ok: boolean };
+    expect(delKeyRes.ok).toBe(true);
+    expect(secretBackend.get("CODE_AGENT_SECRET_TEST_CLOUD")).toBeUndefined();
+    const afterKeyDel = (await server.dispatch({ method: "provider.list" })) as { id: string; apiKeyRef?: string }[];
+    expect(afterKeyDel.find((p) => p.id === "test-cloud")?.apiKeyRef).toBeUndefined();
+
+    // Delete provider entirely
+    const delProvRes = (await server.dispatch({
+      method: "provider.delete",
+      params: { providerId: "test-cloud" },
+    })) as { ok: boolean };
+    expect(delProvRes.ok).toBe(true);
+    const afterProvDel = (await server.dispatch({ method: "provider.list" })) as { id: string }[];
+    expect(afterProvDel.find((p) => p.id === "test-cloud")).toBeUndefined();
   });
 });

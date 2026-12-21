@@ -41,6 +41,10 @@ export class ProviderRegistry {
     return this.providers.get(id);
   }
 
+  unregister(id: string): boolean {
+    return this.providers.delete(id);
+  }
+
   require(id: string): ModelProvider {
     const provider = this.providers.get(id);
     if (!provider) throw new Error(`Provider not registered: ${id}`);

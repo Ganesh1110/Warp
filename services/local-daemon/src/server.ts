@@ -578,6 +578,51 @@ export class DaemonServer {
         await this.registry.register(config);
         return { id: config.id };
       }
+      case "provider.setApiKey": {
+        const providerId = String(params.providerId ?? "").trim();
+        const apiKey = typeof params.apiKey === "string" ? params.apiKey.trim() : "";
+        if (!providerId) throw new Error("providerId is required");
+        if (!apiKey) throw new Error("API key cannot be empty");
+        const existing = this.db.listProviders().find((p) => p.id === providerId);
+        if (!existing) throw new Error(`Provider not found: ${providerId}`);
+        const ref = existing.apiKeyRef || `secure-store:${existing.id}`;
+        const name = ref.startsWith("secure-store:")
+          ? `CODE_AGENT_SECRET_${ref.slice("secure-store:".length).replace(/[^a-zA-Z0-9]/g, "_").toUpperCase()}`
+          : ref;
+        this.saveLocalSecret(name, apiKey);
+        const updated: ProviderConfig = { ...existing, apiKeyRef: ref };
+        this.db.upsertProvider(updated);
+        await this.registry.register(updated);
+        return { ok: true, id: updated.id, apiKeyRef: ref };
+      }
+      case "provider.deleteApiKey": {
+        const providerId = String(params.providerId ?? "").trim();
+        if (!providerId) throw new Error("providerId is required");
+        const existing = this.db.listProviders().find((p) => p.id === providerId);
+        if (!existing) throw new Error(`Provider not found: ${providerId}`);
+        if (existing.apiKeyRef) {
+          const name = existing.apiKeyRef.startsWith("secure-store:")
+            ? `CODE_AGENT_SECRET_${existing.apiKeyRef.slice("secure-store:".length).replace(/[^a-zA-Z0-9]/g, "_").toUpperCase()}`
+            : existing.apiKeyRef;
+          this.secretStore.delete(name);
+        }
+        const updated: ProviderConfig = { ...existing, apiKeyRef: undefined };
+        this.db.upsertProvider(updated);
+        await this.registry.register(updated);
+        return { ok: true, id: updated.id };
+      }
+      case "provider.delete": {
+        const providerId = String(params.providerId ?? "").trim();
+        if (!providerId) throw new Error("providerId is required");
+        const existing = this.db.listProviders().find((p) => p.id === providerId);
+        if (existing?.apiKeyRef?.startsWith("secure-store:")) {
+          const name = `CODE_AGENT_SECRET_${existing.apiKeyRef.slice("secure-store:".length).replace(/[^a-zA-Z0-9]/g, "_").toUpperCase()}`;
+          this.secretStore.delete(name);
+        }
+        const deleted = this.db.deleteProvider(providerId);
+        this.registry.unregister(providerId);
+        return { ok: deleted, id: providerId };
+      }
       case "provider.list":
         return this.db.listProviders();
       case "provider.health": {

@@ -116,6 +116,11 @@ export class Database {
     }));
   }
 
+  deleteProvider(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM providers WHERE id = ?`).run(id);
+    return res.changes > 0;
+  }
+
   createSession(input: {
     workspaceId: string;
     title?: string;
