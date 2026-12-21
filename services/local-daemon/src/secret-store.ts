@@ -38,11 +38,14 @@ function createMacOsKeychainBackend(): SecretBackend | null {
       }
     },
     set(key: string, value: string): void {
-      execFileSync(
-        "/usr/bin/security",
-        ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", key, "-w", value],
-        { stdio: ["ignore", "ignore", "pipe"] },
-      );
+      // Pass command via `security -i` stdin so the secret never appears in process argv (`ps`).
+      const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n]/g, "");
+      const cmd = `add-generic-password -U -s "${esc(KEYCHAIN_SERVICE)}" -a "${esc(key)}" -w "${esc(value)}"\n`;
+      execFileSync("/usr/bin/security", ["-i"], {
+        input: cmd,
+        encoding: "utf8",
+        stdio: ["pipe", "ignore", "pipe"],
+      });
     },
     delete(key: string): void {
       try {

@@ -118,7 +118,13 @@ export class DaemonServer {
       });
     });
     this.log(`listening on http://${this.host}:${this.port}`);
-    if (!this.authDisabled) this.log(`auth token: ${this.token}`);
+    if (!this.authDisabled) {
+      this.log(
+        process.env.CODE_AGENT_MASK_TOKEN_LOG === "1"
+          ? "auth token: [configured]"
+          : `auth token: ${this.token}`,
+      );
+    }
     return { port: this.port, host: this.host, token: this.token };
   }
 

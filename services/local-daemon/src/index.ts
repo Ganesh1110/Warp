@@ -6,17 +6,26 @@ function flag(name: string): string | undefined {
 }
 
 async function main(): Promise<void> {
+  const token = flag("token") ?? process.env.CODE_AGENT_TOKEN;
+  // Clear token from daemon process.env immediately after reading.
+  delete process.env.CODE_AGENT_TOKEN;
+  const maskLog = process.env.CODE_AGENT_MASK_TOKEN_LOG === "1";
+
   const server = new DaemonServer({
     port: flag("port") ? Number(flag("port")) : undefined,
     host: flag("host"),
     dbPath: flag("db"),
-    token: flag("token"),
+    token,
     authDisabled: process.argv.includes("--no-auth"),
   });
 
   const info = await server.start();
   if (!process.argv.includes("--no-auth")) {
-    console.log(`[daemon] connect with: ws://${info.host}:${info.port}?token=${info.token}`);
+    console.log(
+      maskLog
+        ? `[daemon] connect with: ws://${info.host}:${info.port} (token hidden)`
+        : `[daemon] connect with: ws://${info.host}:${info.port}?token=${info.token}`,
+    );
   }
 
   const shutdown = async (): Promise<void> => {

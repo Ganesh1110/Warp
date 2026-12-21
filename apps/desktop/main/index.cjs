@@ -78,13 +78,15 @@ async function startBundledDaemon() {
 
     daemonProcess = spawn(
       process.execPath,
-      [paths.entry, "--port", String(port), "--db", dbPath, "--token", token],
+      [paths.entry, "--port", String(port), "--db", dbPath],
       {
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: "1",
           NODE_NO_WARNINGS: "1",
           CODE_AGENT_SCHEMA_PATH: paths.schema,
+          CODE_AGENT_TOKEN: token,
+          CODE_AGENT_MASK_TOKEN_LOG: "1",
         },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
