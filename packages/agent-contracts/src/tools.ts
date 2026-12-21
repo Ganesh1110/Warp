@@ -55,7 +55,7 @@ export const TerminalStartArgs = z.object({
   command: z.string().min(1),
   args: z.array(z.string()).default([]),
   workingDirectory: z.string().optional(),
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
   timeoutMs: z.number().int().min(1).max(30 * 60 * 1000).default(120000),
 });
 
@@ -112,7 +112,7 @@ export const ToolArgsSchemas = {
   git_diff: GitDiffArgs,
   run_tests: RunTestsArgs,
   run_build: RunBuildArgs,
-} satisfies Record<ToolName, z.ZodTypeAny>;
+} satisfies Record<ToolName, z.ZodType>;
 
 export type ToolArgsMap = {
   [K in ToolName]: z.infer<(typeof ToolArgsSchemas)[K]>;

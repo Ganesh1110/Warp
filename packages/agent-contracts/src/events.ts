@@ -48,7 +48,7 @@ export const DaemonEvent = z.discriminatedUnion("event", [
     taskId: z.string().optional(),
     callId: z.string(),
     tool: z.string(),
-    arguments: z.record(z.unknown()),
+    arguments: z.record(z.string(), z.unknown()),
   }),
   z.object({
     event: z.literal("agent.tool.finished"),
