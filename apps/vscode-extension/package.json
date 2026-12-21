@@ -15,7 +15,10 @@
       { "command": "codeAgent.connect", "title": "Warp: Connect to Daemon" },
       { "command": "codeAgent.openWorkspace", "title": "Warp: Open Current Workspace" },
       { "command": "codeAgent.runTask", "title": "Warp: Run Task" },
-      { "command": "codeAgent.cancel", "title": "Warp: Cancel Task" }
+      { "command": "codeAgent.cancel", "title": "Warp: Cancel Task" },
+      { "command": "codeAgent.undo", "title": "Warp: Undo Last Snapshot" },
+      { "command": "codeAgent.revertFile", "title": "Warp: Revert Current File" },
+      { "command": "codeAgent.findReferences", "title": "Warp: Find Symbol References" }
     ],
     "configuration": {
       "title": "Warp",
