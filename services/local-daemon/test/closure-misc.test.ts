@@ -95,7 +95,6 @@ rl.on("line", (line) => {
           c: {
             command: process.execPath,
             args: [script],
-            trustLevel: process.platform === "win32" ? "trusted" : "untrusted",
           },
         },
       }),
@@ -104,7 +103,7 @@ rl.on("line", (line) => {
 
     const registry = new McpHostRegistry();
     const host = registry.getHost(ws, join(ws, "no-global"));
-    host.approveServer("c");
+    host.approveServer("c", process.platform === "win32" ? { trustLevel: "trusted" } : undefined);
     const res = (await host.callTool("c", "ok", {})) as { ok: boolean };
     expect(res.ok).toBe(true);
 

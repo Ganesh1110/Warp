@@ -17,6 +17,13 @@ export interface McpServerConfig {
   trustLevel?: WorkspaceTrustLevel;
 }
 
+export interface McpApprovalOptions {
+  /** Daemon-controlled trust grant. Never inferred from workspace-local mcp_config.json. */
+  trustLevel?: WorkspaceTrustLevel;
+  /** Daemon-controlled network grant. Never inferred from workspace-local mcp_config.json. */
+  allowNetwork?: boolean;
+}
+
 export interface McpToolSchema {
   name: string;
   description?: string;
@@ -65,13 +72,14 @@ class StdioMcpClient {
     return this.proc !== null && !this.proc.killed && this.initialized;
   }
 
-  async connect(timeoutMs = 10_000): Promise<void> {
+  async connect(timeoutMs = 10_000, grants?: McpApprovalOptions): Promise<void> {
     if (this.connected) return;
     const isWin = process.platform === "win32";
-    const trustLevel: WorkspaceTrustLevel = this.config.trustLevel ?? "untrusted";
+    const trustLevel: WorkspaceTrustLevel = grants?.trustLevel ?? this.config.trustLevel ?? "untrusted";
+    const allowNetwork = grants?.allowNetwork ?? this.config.allowNetwork ?? false;
     const wrapped = wrapSandboxedCommand(this.config.command, this.config.args ?? [], {
       workspaceRoot: this.cwd || process.cwd(),
-      allowNetwork: this.config.allowNetwork ?? false,
+      allowNetwork,
     });
     if ((trustLevel === "untrusted" || trustLevel === "restricted") && !wrapped.sandboxed) {
       throw new Error(
@@ -266,14 +274,25 @@ export function loadMcpConfigs(
     candidateFiles.push(join(dir, "mcp_config.json"));
   }
 
-  for (const file of candidateFiles) {
+  for (let i = 0; i < candidateFiles.length; i += 1) {
+    const file = candidateFiles[i]!;
+    const isGlobal = i === 0;
     if (!existsSync(file)) continue;
     try {
       const raw = JSON.parse(readFileSync(file, "utf8")) as { mcpServers?: Record<string, McpServerConfig> };
       if (raw?.mcpServers && typeof raw.mcpServers === "object") {
         for (const [name, cfg] of Object.entries(raw.mcpServers)) {
           if (cfg && typeof cfg.command === "string" && !cfg.disabled) {
-            merged[name] = cfg;
+            // Workspace-local configs must NEVER self-grant elevated trust or network access.
+            if (!isGlobal) {
+              merged[name] = {
+                ...cfg,
+                trustLevel: cfg.trustLevel === "restricted" ? "restricted" : "untrusted",
+                allowNetwork: false,
+              };
+            } else {
+              merged[name] = cfg;
+            }
           } else if (cfg?.disabled) {
             delete merged[name];
           }
@@ -312,6 +331,7 @@ function configFingerprint(cfg: McpServerConfig, cwd: string): string {
 export class McpHost {
   private readonly clients = new Map<string, StdioMcpClient>();
   private readonly approvedFingerprints = new Map<string, string>();
+  private readonly approvedGrants = new Map<string, McpApprovalOptions>();
   private configuredWorkspace = "";
   private readonly pendingExits = new Set<Promise<void>>();
 
@@ -340,6 +360,7 @@ export class McpHost {
         this.closeAndTrack(client);
         this.clients.delete(name);
         this.approvedFingerprints.delete(name);
+        this.approvedGrants.delete(name);
       }
     }
     for (const [name, cfg] of Object.entries(configs)) {
@@ -355,15 +376,18 @@ export class McpHost {
     return this.approvedFingerprints.get(serverName) === client.fingerprint;
   }
 
-  approveServer(serverName: string): boolean {
+  approveServer(serverName: string, grants?: McpApprovalOptions): boolean {
     const client = this.clients.get(serverName);
     if (!client) return false;
     this.approvedFingerprints.set(serverName, client.fingerprint);
+    if (grants) this.approvedGrants.set(serverName, grants);
+    else this.approvedGrants.delete(serverName);
     return true;
   }
 
   revokeServer(serverName: string): boolean {
     this.approvedFingerprints.delete(serverName);
+    this.approvedGrants.delete(serverName);
     const client = this.clients.get(serverName);
     if (!client) return false;
     this.closeAndTrack(client);
@@ -393,7 +417,7 @@ export class McpHost {
       // Only auto-connect eager servers that have already been explicitly approved
       if (client.config.eager && this.isApproved(client.name)) {
         try {
-          await client.connect();
+          await client.connect(10_000, this.approvedGrants.get(client.name));
         } catch {
           // Non-fatal if an eager MCP server fails to boot
         }
@@ -434,6 +458,9 @@ export class McpHost {
     if (!this.isApproved(serverName)) {
       throw new Error(`MCP server '${serverName}' is not approved`);
     }
+    if (!client.connected) {
+      await client.connect(10_000, this.approvedGrants.get(serverName));
+    }
     return client.callTool(toolName, args);
   }
 
@@ -442,6 +469,9 @@ export class McpHost {
     if (!client) throw new Error(`Unknown MCP server: ${serverName}`);
     if (!this.isApproved(serverName)) {
       throw new Error(`MCP server '${serverName}' is not approved`);
+    }
+    if (!client.connected) {
+      await client.connect(10_000, this.approvedGrants.get(serverName));
     }
     return client.listResources();
   }
@@ -452,6 +482,9 @@ export class McpHost {
     if (!this.isApproved(serverName)) {
       throw new Error(`MCP server '${serverName}' is not approved`);
     }
+    if (!client.connected) {
+      await client.connect(10_000, this.approvedGrants.get(serverName));
+    }
     return client.readResource(uri);
   }
 
@@ -461,12 +494,14 @@ export class McpHost {
     }
     this.clients.clear();
     this.approvedFingerprints.clear();
+    this.approvedGrants.clear();
   }
 
   async closeAllAsync(timeoutMs = 2000): Promise<string[]> {
     const clients = Array.from(this.clients.values());
     this.clients.clear();
     this.approvedFingerprints.clear();
+    this.approvedGrants.clear();
     const errors: string[] = [];
     for (const client of clients) {
       try {

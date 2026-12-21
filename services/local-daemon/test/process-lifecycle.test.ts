@@ -118,7 +118,6 @@ rl.on("line", (line) => {
           noisy: {
             command: process.execPath,
             args: [script],
-            trustLevel: process.platform === "win32" ? "trusted" : "untrusted",
           },
         },
       }),
@@ -128,7 +127,7 @@ rl.on("line", (line) => {
     const host = new McpHost();
     try {
       host.configure(ws, join(ws, "no-global"));
-      host.approveServer("noisy");
+      host.approveServer("noisy", process.platform === "win32" ? { trustLevel: "trusted" } : undefined);
       const out = (await host.callTool("noisy", "ping", {})) as { ok: boolean };
       expect(out.ok).toBe(true);
     } finally {

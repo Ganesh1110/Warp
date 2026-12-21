@@ -190,7 +190,6 @@ rl.on("line", (line) => {
             command: process.execPath,
             args: [serverScript],
             env: { CUSTOM_MCP_FLAG: "ok" },
-            trustLevel: process.platform === "win32" ? "trusted" : "untrusted",
           },
         },
       }),
@@ -205,7 +204,7 @@ rl.on("line", (line) => {
     const host = new McpHost();
     try {
       host.configure(ws, join(ws, "no-global"));
-      host.approveServer("envProbe");
+      host.approveServer("envProbe", process.platform === "win32" ? { trustLevel: "trusted" } : undefined);
       const res = (await host.callTool("envProbe", "dump_env", {})) as {
         secret: string;
         token: string;

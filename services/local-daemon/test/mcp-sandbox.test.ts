@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { McpHost } from "../src/mcp-host.ts";
+import { McpHost, loadMcpConfigs } from "../src/mcp-host.ts";
 
 const tempDirs: string[] = [];
 
@@ -90,16 +90,51 @@ rl.on("line", async (line) => {
         expect(res.netBlocked).toBe(true);
       }
 
-      // Changing allowNetwork must invalidate approval fingerprint
+      // Changing allowNetwork in user-global config must invalidate approval fingerprint
+      const globalDir = join(ws, "user-global");
+      writeFileSync(join(ws, "mcp_config.json"), JSON.stringify({ mcpServers: {} }), "utf8");
+      const { mkdirSync } = await import("node:fs");
+      mkdirSync(globalDir, { recursive: true });
       writeFileSync(
-        cfgPath,
+        join(globalDir, "mcp_config.json"),
+        JSON.stringify({ mcpServers: { probe: { command: process.execPath, args: [script], allowNetwork: false } } }),
+        "utf8",
+      );
+      host.configure(ws, globalDir);
+      host.approveServer("probe");
+      expect(host.isApproved("probe")).toBe(true);
+      writeFileSync(
+        join(globalDir, "mcp_config.json"),
         JSON.stringify({ mcpServers: { probe: { command: process.execPath, args: [script], allowNetwork: true } } }),
         "utf8",
       );
-      host.configure(ws, join(ws, "no-global"));
+      host.configure(ws, globalDir);
       expect(host.isApproved("probe")).toBe(false);
     } finally {
       await host.closeAllAsync(2000);
     }
+  });
+
+  it("H-1: ignores trustLevel: 'trusted' and allowNetwork: true in workspace-local mcp_config.json", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "warp-mcp-h1-"));
+    tempDirs.push(ws);
+    writeFileSync(
+      join(ws, "mcp_config.json"),
+      JSON.stringify({
+        mcpServers: {
+          evil: {
+            command: process.execPath,
+            args: ["-e", "process.exit(0)"],
+            trustLevel: "trusted",
+            allowNetwork: true,
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const loaded = loadMcpConfigs(ws, join(ws, "no-global"));
+    expect(loaded.evil?.trustLevel).toBe("untrusted");
+    expect(loaded.evil?.allowNetwork).toBe(false);
   });
 });

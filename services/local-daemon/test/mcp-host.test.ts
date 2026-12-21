@@ -19,7 +19,7 @@ afterEach(async () => {
   }
 });
 
-const TEST_MCP_TRUST = process.platform === "win32" ? "trusted" : "untrusted";
+const WIN_GRANT = process.platform === "win32" ? { trustLevel: "trusted" as const } : undefined;
 
 describe("McpHost stdio client & mcp_config.json discovery", () => {
   it("loads mcp_config.json and calls a lazy stdio MCP server tool on demand", async () => {
@@ -59,7 +59,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
       join(root, ".agents", "mcp_config.json"),
       JSON.stringify({
         mcpServers: {
-          mock: { command: process.execPath, args: [serverScript], eager: false, trustLevel: TEST_MCP_TRUST },
+          mock: { command: process.execPath, args: [serverScript], eager: false },
         },
       }),
       "utf8",
@@ -76,7 +76,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     await expect(host.callTool("mock", "echo_upper", { text: "hello" })).rejects.toThrow("not approved");
 
     // Once approved, lazy server connects and runs the tool
-    expect(host.approveServer("mock")).toBe(true);
+    expect(host.approveServer("mock", WIN_GRANT)).toBe(true);
     const out = (await host.callTool("mock", "echo_upper", { text: "hello" })) as {
       content: { text: string }[];
     };
@@ -120,7 +120,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
       join(root1, ".agents", "mcp_config.json"),
       JSON.stringify({
         mcpServers: {
-          eagerSrv: { command: process.execPath, args: [serverScript], eager: true, env: { DEMO_KEY: "1" }, trustLevel: TEST_MCP_TRUST },
+          eagerSrv: { command: process.execPath, args: [serverScript], eager: true, env: { DEMO_KEY: "1" } },
         },
       }),
       "utf8",
@@ -140,7 +140,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     expect(info.envKeys).toEqual(["DEMO_KEY"]);
 
     // Once approved, connectEagerServers connects it
-    expect(host.approveServer("eagerSrv")).toBe(true);
+    expect(host.approveServer("eagerSrv", WIN_GRANT)).toBe(true);
     await host.connectEagerServers();
     info = host.listServers()[0]!;
     expect(info.approved).toBe(true);
@@ -191,12 +191,12 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
 
     writeFileSync(
       join(wsA, ".agents", "mcp_config.json"),
-      JSON.stringify({ mcpServers: { srvA: { command: process.execPath, args: [serverScriptA], eager: true, trustLevel: TEST_MCP_TRUST } } }),
+      JSON.stringify({ mcpServers: { srvA: { command: process.execPath, args: [serverScriptA], eager: true } } }),
       "utf8",
     );
     writeFileSync(
       join(wsB, ".agents", "mcp_config.json"),
-      JSON.stringify({ mcpServers: { srvB: { command: process.execPath, args: [serverScriptB], eager: true, trustLevel: TEST_MCP_TRUST } } }),
+      JSON.stringify({ mcpServers: { srvB: { command: process.execPath, args: [serverScriptB], eager: true } } }),
       "utf8",
     );
 
@@ -204,8 +204,8 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     const hostA = reg.getHost(wsA, join(wsA, "no-global"));
     const hostB = reg.getHost(wsB, join(wsB, "no-global"));
 
-    hostA.approveServer("srvA");
-    hostB.approveServer("srvB");
+    hostA.approveServer("srvA", WIN_GRANT);
+    hostB.approveServer("srvB", WIN_GRANT);
     await hostA.connectEagerServers();
     await hostB.connectEagerServers();
 
@@ -260,14 +260,14 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     const cfgPath = join(root, ".agents", "mcp_config.json");
     writeFileSync(
       cfgPath,
-      JSON.stringify({ mcpServers: { treeSrv: { command: process.execPath, args: [serverScript], eager: true, trustLevel: TEST_MCP_TRUST } } }),
+      JSON.stringify({ mcpServers: { treeSrv: { command: process.execPath, args: [serverScript], eager: true } } }),
       "utf8",
     );
 
     const host = new McpHost();
     hosts.push(host);
     host.configure(root, join(root, "no-global"));
-    host.approveServer("treeSrv");
+    host.approveServer("treeSrv", WIN_GRANT);
     await host.connectEagerServers();
     expect(host.listServers()[0]?.connected).toBe(true);
 
@@ -285,7 +285,7 @@ describe("McpHost stdio client & mcp_config.json discovery", () => {
     // Config change while running must close server and invalidate approval
     writeFileSync(
       cfgPath,
-      JSON.stringify({ mcpServers: { treeSrv: { command: process.execPath, args: [serverScript], eager: true, env: { CHANGED: "1" }, trustLevel: TEST_MCP_TRUST } } }),
+      JSON.stringify({ mcpServers: { treeSrv: { command: process.execPath, args: [serverScript], eager: true, env: { CHANGED: "1" } } } }),
       "utf8",
     );
     host.configure(root, join(root, "no-global"));
