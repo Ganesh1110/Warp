@@ -47,6 +47,23 @@ const IGNORED_DIRS = new Set([
 const TS_JS_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
 const OTHER_CODE_EXTS = new Set([".py", ".rs", ".go"]);
 const MAX_FILE_BYTES = 256 * 1024;
+const MAX_CACHE_ENTRIES = 2000;
+
+interface CachedSymbols {
+  mtimeMs: number;
+  size: number;
+  symbols: RepoMapSymbol[];
+}
+
+const symbolCache = new Map<string, CachedSymbols>();
+
+export function clearRepoMapCache(): void {
+  symbolCache.clear();
+}
+
+export function getRepoMapCacheSize(): number {
+  return symbolCache.size;
+}
 
 function parseTsAstSymbols(filePath: string, content: string): RepoMapSymbol[] {
   const scriptKind = filePath.endsWith(".tsx")
@@ -180,10 +197,22 @@ export function generateRepoMap(options: RepoMapOptions): RepoMapResult {
 
   for (const full of rawFiles) {
     try {
-      if (statSync(full).size > MAX_FILE_BYTES) continue;
-      const content = readFileSync(full, "utf8");
-      const ext = extname(full).toLowerCase();
-      const symbols = TS_JS_EXTS.has(ext) ? parseTsAstSymbols(full, content) : parseRegexSymbols(content);
+      const st = statSync(full);
+      if (st.size > MAX_FILE_BYTES) continue;
+      const cached = symbolCache.get(full);
+      let symbols: RepoMapSymbol[];
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        symbols = cached.symbols;
+      } else {
+        const content = readFileSync(full, "utf8");
+        const ext = extname(full).toLowerCase();
+        symbols = TS_JS_EXTS.has(ext) ? parseTsAstSymbols(full, content) : parseRegexSymbols(content);
+        if (symbolCache.size >= MAX_CACHE_ENTRIES) {
+          const oldestKey = symbolCache.keys().next().value;
+          if (oldestKey !== undefined) symbolCache.delete(oldestKey);
+        }
+        symbolCache.set(full, { mtimeMs: st.mtimeMs, size: st.size, symbols });
+      }
       if (symbols.length === 0) continue;
 
       const rel = relative(root, full).replace(/\\/g, "/");
