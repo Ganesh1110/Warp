@@ -58,6 +58,8 @@ export interface StartAgentInput {
   mode?: AgentMode;
   policyMode?: ExecutionPolicyMode;
   maxSteps?: number;
+  maxDurationMs?: number;
+  maxTokenBudget?: number;
 }
 
 interface PendingApproval {
@@ -88,6 +90,10 @@ interface SessionState {
 }
 
 const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
+export const DEFAULT_MAX_STEPS = 40;
+export const DEFAULT_MAX_DURATION_MS = 15 * 60 * 1000;
+export const DEFAULT_MAX_TOKEN_BUDGET = 250_000;
+const MAX_IDENTICAL_TOOL_BATCHES = 3;
 
 const DELEGATE_TOOL_DEF = {
   type: "function",
@@ -390,6 +396,9 @@ export class AgentLoop {
 
     let sessionId = input.sessionId;
     let session = sessionId ? this.sessions.get(sessionId) : undefined;
+    if (session && (session.status === "running" || session.status === "awaiting_approval")) {
+      throw new Error(`Session ${session.id} is already ${session.status}. Cancel it before starting a new turn.`);
+    }
     if (sessionId && !session) {
       const row = this.deps.db.getSession(sessionId);
       if (!row) throw new Error(`Unknown session: ${sessionId}`);
@@ -473,7 +482,19 @@ export class AgentLoop {
         text: `Retrieved project context: ${retrievedSources.join(", ")}`,
       });
     }
-    void this.run(session, typeof input.maxSteps === "number" && input.maxSteps > 0 ? input.maxSteps : undefined);
+    const maxSteps =
+      typeof input.maxSteps === "number" && Number.isFinite(input.maxSteps) && input.maxSteps > 0
+        ? Math.floor(input.maxSteps)
+        : DEFAULT_MAX_STEPS;
+    const maxDurationMs =
+      typeof input.maxDurationMs === "number" && Number.isFinite(input.maxDurationMs) && input.maxDurationMs > 0
+        ? Math.floor(input.maxDurationMs)
+        : DEFAULT_MAX_DURATION_MS;
+    const maxTokenBudget =
+      typeof input.maxTokenBudget === "number" && Number.isFinite(input.maxTokenBudget) && input.maxTokenBudget > 0
+        ? Math.floor(input.maxTokenBudget)
+        : DEFAULT_MAX_TOKEN_BUDGET;
+    void this.run(session, maxSteps, { maxDurationMs, maxTokenBudget });
     return session.id;
   }
 
@@ -596,18 +617,41 @@ export class AgentLoop {
     return session;
   }
 
-  private async run(session: SessionState, maxSteps?: number): Promise<void> {
+  private async run(
+    session: SessionState,
+    maxSteps: number,
+    budgets: { maxDurationMs: number; maxTokenBudget: number },
+  ): Promise<void> {
     let lastBatchFailed = false;
     let lastCallSignature = "";
     let identicalBatchCount = 0;
+    let tokensUsed = 0;
+    const deadlineAt = Date.now() + budgets.maxDurationMs;
     try {
-      for (let step = 0; maxSteps === undefined || step < maxSteps; step += 1) {
-        if (session.status === "cancelled") return;
+      for (let step = 0; step < maxSteps; step += 1) {
+        if (session.status === "cancelled" || session.abort.signal.aborted) return;
+        if (Date.now() > deadlineAt) {
+          this.finish(
+            session,
+            "failed",
+            `Execution budget exceeded: task ran longer than ${budgets.maxDurationMs}ms.`,
+          );
+          return;
+        }
+        if (tokensUsed >= budgets.maxTokenBudget) {
+          this.finish(
+            session,
+            "failed",
+            `Token budget exceeded: used ${tokensUsed} / ${budgets.maxTokenBudget} tokens.`,
+          );
+          return;
+        }
         const provider = this.deps.getProvider(session.providerId);
         if (!provider) throw new Error(`Provider not registered: ${session.providerId}`);
 
         await this.maybeCompactSession(provider, session);
         const response = await this.executeModelTurnWithReliability(provider, session);
+        tokensUsed += response.usageTokens ?? Math.ceil((response.content.length + 16) / 4);
         session.checkpointCreated = false;
 
         if (!response.toolCalls.length) {
@@ -633,8 +677,25 @@ export class AgentLoop {
           identicalBatchCount = 0;
         }
 
+        if (identicalBatchCount >= MAX_IDENTICAL_TOOL_BATCHES) {
+          this.finish(
+            session,
+            "failed",
+            `Loop guard halted execution after repeating identical tool call batch ${identicalBatchCount + 1} times.`,
+          );
+          return;
+        }
+
         for (const call of response.toolCalls) {
-          if ((session.status as SessionState["status"]) === "cancelled") break;
+          if ((session.status as SessionState["status"]) === "cancelled" || session.abort.signal.aborted) break;
+          if (Date.now() > deadlineAt) {
+            this.finish(
+              session,
+              "failed",
+              `Execution budget exceeded: task ran longer than ${budgets.maxDurationMs}ms.`,
+            );
+            return;
+          }
           const result = await this.executeTool(session, call);
           if (result.status !== "completed") batchFailed = true;
           session.messages.push({
@@ -667,9 +728,7 @@ export class AgentLoop {
           });
         }
       }
-      if (maxSteps !== undefined) {
-        this.finish(session, "failed", `Reached maximum of ${maxSteps} steps without completing.`);
-      }
+      this.finish(session, "failed", `Reached maximum of ${maxSteps} steps without completing.`);
     } catch (error) {
       if ((session.status as SessionState["status"]) === "cancelled") {
         this.finish(session, "cancelled", "Task cancelled.");
@@ -677,7 +736,7 @@ export class AgentLoop {
       }
       this.finish(session, "failed", error instanceof Error ? error.message : String(error));
     } finally {
-      session.runtime.processManager.stopAll();
+      await session.runtime.processManager.stopAll().catch(() => {});
     }
   }
 
@@ -741,7 +800,7 @@ export class AgentLoop {
   private async invokeTurnWithRetries(
     provider: ModelProvider,
     session: SessionState,
-  ): Promise<{ content: string; toolCalls: ModelToolCall[] }> {
+  ): Promise<{ content: string; toolCalls: ModelToolCall[]; usageTokens?: number }> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= session.maxRetries; attempt += 1) {
       if (session.abort.signal.aborted || session.status === "cancelled") {
@@ -777,7 +836,7 @@ export class AgentLoop {
   private async executeModelTurnWithReliability(
     primaryProvider: ModelProvider,
     session: SessionState,
-  ): Promise<{ content: string; toolCalls: ModelToolCall[] }> {
+  ): Promise<{ content: string; toolCalls: ModelToolCall[]; usageTokens?: number }> {
     try {
       return await this.invokeTurnWithRetries(primaryProvider, session);
     } catch (primaryErr) {
@@ -817,9 +876,10 @@ export class AgentLoop {
   private async streamModelTurn(
     provider: ModelProvider,
     session: SessionState,
-  ): Promise<{ content: string; toolCalls: ModelToolCall[] }> {
+  ): Promise<{ content: string; toolCalls: ModelToolCall[]; usageTokens?: number }> {
     let content = "";
     const toolCalls: ModelToolCall[] = [];
+    let usageTokens: number | undefined;
     let emitted = false;
     let timedOut = false;
     const turnAbort = new AbortController();
@@ -850,8 +910,13 @@ export class AgentLoop {
         if (chunk.toolCalls?.length) {
           toolCalls.push(...chunk.toolCalls);
         }
+        if (chunk.usage) {
+          usageTokens =
+            chunk.usage.totalTokens ??
+            (chunk.usage.promptTokens ?? 0) + (chunk.usage.completionTokens ?? 0);
+        }
       }
-      return { content, toolCalls };
+      return { content, toolCalls, usageTokens };
     } catch (err) {
       if (timedOut) {
         const timeoutErr = new Error(`Model turn timed out after ${session.turnTimeoutMs}ms`) as Error & {
@@ -861,7 +926,7 @@ export class AgentLoop {
         throw timeoutErr;
       }
       if (turnAbort.signal.aborted && !session.abort.signal.aborted) {
-        return { content, toolCalls };
+        return { content, toolCalls, usageTokens };
       }
       if (emitted || session.abort.signal.aborted) {
         if (err && typeof err === "object") (err as { partialEmitted?: boolean }).partialEmitted = emitted;
@@ -877,7 +942,10 @@ export class AgentLoop {
         if (fallback.content.trim().length) {
           this.deps.emit({ event: "agent.output.delta", sessionId: session.id, text: fallback.content });
         }
-        return { content: fallback.content, toolCalls: fallback.toolCalls };
+        const fbTokens =
+          fallback.usage?.totalTokens ??
+          (fallback.usage ? (fallback.usage.promptTokens ?? 0) + (fallback.usage.completionTokens ?? 0) : undefined);
+        return { content: fallback.content, toolCalls: fallback.toolCalls, usageTokens: fbTokens };
       } catch (chatErr) {
         if (timedOut) {
           throw new Error(`Model turn timed out after ${session.turnTimeoutMs}ms`);
@@ -1298,6 +1366,7 @@ export class AgentLoop {
         }
         subMessages.push({ role: "assistant", content: resp.content, toolCalls: resp.toolCalls });
         for (const sc of resp.toolCalls) {
+          if (parent.abort.signal.aborted || (parent.status as SessionState["status"]) === "cancelled") break;
           if (!PLAN_MODE_TOOL_NAMES.has(sc.name) || sc.name === "delegate_task" || sc.name === "invoke_subagent") {
             const denied = {
               callId: sc.id,
@@ -1372,7 +1441,10 @@ export class AgentLoop {
     if (approved && options?.alwaysAllow && pending.prefix) {
       session.alwaysAllowPrefixes.add(pending.prefix);
     }
-    session.status = approved ? "running" : session.status;
+    if (session.status === "awaiting_approval" && session.pendingApprovals.size === 0) {
+      session.status = "running";
+      this.deps.db.updateSessionStatus(sessionId, "running");
+    }
     pending.resolve(approved);
     return true;
   }
@@ -1387,9 +1459,35 @@ export class AgentLoop {
       pending.resolve(false);
     }
     session.pendingApprovals.clear();
-    session.runtime.processManager.stopAll();
+    void session.runtime.processManager.stopAll().catch(() => {});
+    void this.subagents.killByParent(sessionId).catch(() => {});
+    this.deps.db.updateSessionStatus(sessionId, "cancelled");
     this.deps.emit({ event: "agent.completed", sessionId, summary: "Task cancelled." });
     return true;
+  }
+
+  async cancelAll(options: { shutdownTimeoutMs?: number } = {}): Promise<string[]> {
+    const errors: string[] = [];
+    for (const [sessionId, session] of this.sessions) {
+      if (session.status === "running" || session.status === "awaiting_approval") {
+        session.status = "cancelled";
+        session.abort.abort();
+        for (const [, pending] of session.pendingApprovals) {
+          clearTimeout(pending.timer);
+          pending.resolve(false);
+        }
+        session.pendingApprovals.clear();
+        this.deps.db.updateSessionStatus(sessionId, "cancelled");
+      }
+      try {
+        await session.runtime.processManager.stopAll({ timeoutMs: options.shutdownTimeoutMs ?? 3000 });
+      } catch (err) {
+        errors.push(`session ${sessionId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const subErrors = await this.subagents.killAll(options);
+    errors.push(...subErrors);
+    return errors;
   }
 
   private finish(session: SessionState, status: SessionState["status"], summary: string): void {

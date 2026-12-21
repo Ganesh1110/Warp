@@ -289,4 +289,32 @@ export class SubagentManager {
       this.killing.delete(subagentId);
     }
   }
+
+  async killByParent(parentSessionId: string, options: { shutdownTimeoutMs?: number } = {}): Promise<string[]> {
+    const errors: string[] = [];
+    const targets = [...this.subagents.values()].filter(
+      (s) => s.parentSessionId === parentSessionId && s.status === "running",
+    );
+    for (const target of targets) {
+      try {
+        await this.kill(target.id, options);
+      } catch (err) {
+        errors.push(`subagent ${target.id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return errors;
+  }
+
+  async killAll(options: { shutdownTimeoutMs?: number } = {}): Promise<string[]> {
+    const errors: string[] = [];
+    const targets = [...this.subagents.values()].filter((s) => s.status === "running");
+    for (const target of targets) {
+      try {
+        await this.kill(target.id, options);
+      } catch (err) {
+        errors.push(`subagent ${target.id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return errors;
+  }
 }

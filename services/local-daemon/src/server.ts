@@ -592,6 +592,8 @@ export class DaemonServer {
                 ? params.policyMode
                 : "review",
             maxSteps: typeof params.maxSteps === "number" ? params.maxSteps : undefined,
+            maxDurationMs: typeof params.maxDurationMs === "number" ? params.maxDurationMs : undefined,
+            maxTokenBudget: typeof params.maxTokenBudget === "number" ? params.maxTokenBudget : undefined,
           },
           workspace,
         );
