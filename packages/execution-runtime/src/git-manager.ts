@@ -208,11 +208,14 @@ export class GitManager {
     }
   }
 
-  /** Revert a single tracked file to HEAD, or remove it if untracked. */
+  /** Revert a single tracked file to HEAD, or remove it if untracked (refusing symlinks/escapes). */
   async revertFile(relPath: string): Promise<{ path: string; action: "restored" | "removed" }> {
     const untracked = await this.listUntrackedFiles();
     if (untracked.includes(relPath.replace(/\\/g, "/"))) {
-      const full = join(this.workspaceRoot, relPath);
+      const full = this.resolveSafeUntrackedPath(relPath);
+      if (!full) {
+        throw new Error(`Refusing to revert unsafe or symlinked path: ${relPath}`);
+      }
       if (existsSync(full)) rmSync(full, { force: true });
       return { path: relPath, action: "removed" };
     }

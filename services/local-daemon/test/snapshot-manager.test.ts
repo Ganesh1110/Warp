@@ -92,6 +92,8 @@ describe("SnapshotManager undo/redo", () => {
     if (symlinksSupported) {
       expect(existsSync(danglingTarget)).toBe(false);
       expect(existsSync(join(outside, "parent-pwn.txt"))).toBe(false);
+      await expect(gm.revertFile("leak-link.txt")).rejects.toThrow("unsafe or symlinked");
+      expect(readFileSync(outsideSecret, "utf8")).toBe("DO_NOT_LEAK");
     }
   });
 });
