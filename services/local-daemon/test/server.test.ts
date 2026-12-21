@@ -112,5 +112,19 @@ describe("M2-5: DaemonServer auth & RPC security boundaries", () => {
         params: { projectId: projectA.id, command: "rm -rf /" },
       }),
     ).rejects.toThrow("Approval required");
+
+    // terminal.exec must never allow caller-supplied trustLevel elevation
+    if (process.platform === "win32") {
+      await expect(
+        server.dispatch({
+          method: "terminal.exec",
+          params: { projectId: projectA.id, command: "echo should-not-run", trustLevel: "trusted" },
+        }),
+      ).rejects.toThrow("Required OS sandbox unavailable");
+    } else {
+      const { readFileSync } = await import("node:fs");
+      const serverSrc = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8");
+      expect(serverSrc).not.toContain("params.trustLevel");
+    }
   });
 });

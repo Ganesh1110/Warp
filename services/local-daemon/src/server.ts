@@ -481,10 +481,9 @@ export class DaemonServer {
         const isWin = process.platform === "win32";
         const shell = isWin ? "cmd.exe" : "/bin/sh";
         const shellArgs = isWin ? ["/c", cmdLine] : ["-c", cmdLine];
-        const trustLevel =
-          params.trustLevel === "trusted" || params.trustLevel === "restricted"
-            ? params.trustLevel
-            : "untrusted";
+        // Trust level must never be elevated by a caller-supplied RPC parameter.
+        // Resolve from daemon-controlled workspace state (currently fail-closed to "untrusted").
+        const trustLevel: "untrusted" | "restricted" = "untrusted";
         const wrapped = wrapSandboxedCommand(shell, shellArgs, {
           workspaceRoot: project.rootPath,
           allowNetwork: false,
