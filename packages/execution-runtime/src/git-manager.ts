@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -94,12 +95,40 @@ export class GitManager {
     return raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   }
 
+  private resolveSafeUntrackedPath(rel: string): string | null {
+    const canonicalRoot = existsSync(this.workspaceRoot)
+      ? realpathSync(this.workspaceRoot)
+      : resolve(this.workspaceRoot);
+    const rootPrefix = canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`;
+    const candidate = resolve(canonicalRoot, rel);
+    if (!candidate.startsWith(rootPrefix)) return null;
+
+    // Reject symlinks anywhere along the target path or its existing ancestors
+    let cursor = candidate;
+    while (cursor.length > canonicalRoot.length && cursor.startsWith(rootPrefix)) {
+      if (existsSync(cursor)) {
+        try {
+          if (lstatSync(cursor).isSymbolicLink()) return null;
+        } catch {
+          return null;
+        }
+      }
+      const parent = dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+    return candidate;
+  }
+
   async captureUntrackedContents(maxBytesPerFile = 512 * 1024): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
     const files = await this.listUntrackedFiles();
     for (const rel of files) {
-      const full = join(this.workspaceRoot, rel);
+      const full = this.resolveSafeUntrackedPath(rel);
+      if (!full) continue;
       try {
+        const st = lstatSync(full);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytesPerFile) continue;
         const buf = readFileSync(full);
         if (buf.length <= maxBytesPerFile) {
           out[rel] = buf.toString("base64");
@@ -112,14 +141,11 @@ export class GitManager {
   }
 
   async createCheckpoint(label: string): Promise<CheckpointSnapshot> {
-    const ref = `refs/code-agent/checkpoints/${Date.now()}`;
+    const ref = `refs/code-agent/checkpoints/${Date.now()}-${randomUUID().slice(0, 8)}`;
     const stash = (await this.git(["stash", "create", "-m", label])).trim();
-    if (stash) {
-      await this.git(["update-ref", ref, stash]);
-    } else {
-      const head = (await this.git(["rev-parse", "HEAD"])).trim();
-      await this.git(["update-ref", ref, head]);
-    }
+    const target = stash || (await this.git(["rev-parse", "HEAD"])).trim();
+    // Create-only update-ref (zero old-value enforces uniqueness and never overwrites an existing ref)
+    await this.git(["update-ref", ref, target, "0000000000000000000000000000000000000000"]);
     const untrackedFiles = await this.captureUntrackedContents();
     return { ref, label, untrackedFiles };
   }
@@ -127,7 +153,8 @@ export class GitManager {
   /**
    * Restore tracked files (worktree + index) to a checkpoint snapshot.
    * When `untrackedFiles` is provided, removes untracked files created after
-   * the checkpoint and restores the captured untracked file contents.
+   * the checkpoint and restores the captured untracked file contents without
+   * following symlinks or writing outside the canonical workspace root.
    */
   async restoreCheckpoint(ref: string, untrackedFiles?: Record<string, string>): Promise<void> {
     await this.git(["restore", "--source", ref, "--worktree", "--staged", "--", "."]);
@@ -135,13 +162,16 @@ export class GitManager {
       const currentUntracked = await this.listUntrackedFiles();
       for (const rel of currentUntracked) {
         if (!(rel in untrackedFiles)) {
-          const full = join(this.workspaceRoot, rel);
-          if (existsSync(full)) rmSync(full, { force: true });
+          const full = this.resolveSafeUntrackedPath(rel);
+          if (full && existsSync(full)) rmSync(full, { force: true });
         }
       }
       for (const [rel, base64] of Object.entries(untrackedFiles)) {
-        const full = join(this.workspaceRoot, rel);
+        const full = this.resolveSafeUntrackedPath(rel);
+        if (!full) continue;
         mkdirSync(dirname(full), { recursive: true });
+        // Re-check after mkdirSync in case an ancestor is a symlink
+        if (!this.resolveSafeUntrackedPath(rel)) continue;
         writeFileSync(full, Buffer.from(base64, "base64"));
       }
     }

@@ -149,7 +149,7 @@ const FIND_REFERENCES_TOOL_DEF = {
   type: "function",
   function: {
     name: "find_references",
-    description: "Find declarations and references to a symbol (function, class, type, variable) across the workspace using AST analysis for JS/TS and word-boundary search for other languages.",
+    description: "Find declarations and matching identifier occurrences for a symbol name across the workspace using AST-based identifier matching for JS/TS (not full semantic TypeChecker resolution) and word-boundary search for other languages.",
     parameters: {
       type: "object",
       properties: {

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitManager } from "@code-agent/execution-runtime";
@@ -47,5 +47,38 @@ describe("SnapshotManager undo/redo", () => {
     expect(redoRes?.undoCount).toBe(1);
     expect(redoRes?.redoCount).toBe(0);
     expect(readFileSync(join(repo, "app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const v = 2;\n");
+  });
+
+  it("generates unique checkpoint refs and refuses to capture or overwrite symlinks outside workspace", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "agy-snap-sym-"));
+    const outside = mkdtempSync(join(tmpdir(), "agy-snap-out-"));
+    tempDirs.push(repo, outside);
+
+    execFileSync("git", ["init"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+    writeFileSync(join(repo, "README.md"), "ok\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repo });
+
+    const outsideSecret = join(outside, "secret.txt");
+    writeFileSync(outsideSecret, "DO_NOT_LEAK", "utf8");
+    try {
+      symlinkSync(outsideSecret, join(repo, "leak-link.txt"));
+    } catch {
+      // Symlinks may require elevated privileges on Windows.
+    }
+
+    const gm = new GitManager(repo);
+    const [cp1, cp2] = await Promise.all([gm.createCheckpoint("c1"), gm.createCheckpoint("c2")]);
+    expect(cp1.ref).not.toBe(cp2.ref);
+    expect(cp1.untrackedFiles["leak-link.txt"]).toBeUndefined();
+
+    // Even if a malicious snapshot payload tries to escape or target a symlink, restore must skip it
+    await gm.restoreCheckpoint(cp1.ref, {
+      "../escape.txt": Buffer.from("pwned").toString("base64"),
+      "leak-link.txt": Buffer.from("overwritten").toString("base64"),
+    });
+    expect(readFileSync(outsideSecret, "utf8")).toBe("DO_NOT_LEAK");
   });
 });

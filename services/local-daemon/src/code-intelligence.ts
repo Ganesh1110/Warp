@@ -139,8 +139,9 @@ function isDeclarationParent(node: ts.Identifier): boolean {
 }
 
 /**
- * Find declarations and references to a symbol across the workspace.
- * Uses the TypeScript AST for JS/TS files and word-boundary matching for other supported languages.
+ * Find declarations and matching identifier references for a symbol name across the workspace.
+ * Uses AST-based identifier matching (`node.text === symbol`) for JS/TS files—not full semantic
+ * TypeChecker symbol resolution—and word-boundary matching for other supported languages.
  */
 export function findSymbolReferences(options: FindReferencesOptions): FindReferencesResult {
   const symbol = options.symbol.trim();
