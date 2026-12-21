@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
-import { buildSanitizedEnv } from "@code-agent/execution-runtime";
+import { buildSanitizedEnv, wrapSandboxedCommand, type WorkspaceTrustLevel } from "@code-agent/execution-runtime";
 import { collectAncestorDirs } from "./customizations.ts";
 
 export interface McpServerConfig {
@@ -11,6 +11,10 @@ export interface McpServerConfig {
   env?: Record<string, string>;
   eager?: boolean;
   disabled?: boolean;
+  /** Explicitly allow outbound network access inside the MCP sandbox. Defaults to false. */
+  allowNetwork?: boolean;
+  /** Trust level for sandbox enforcement. Defaults to 'untrusted' (fail closed). */
+  trustLevel?: WorkspaceTrustLevel;
 }
 
 export interface McpToolSchema {
@@ -29,6 +33,8 @@ export interface McpServerInfo {
   cwd: string;
   envKeys: string[];
   tools: McpToolSchema[];
+  sandboxed?: boolean;
+  sandboxBackend?: "seatbelt" | "bwrap" | "none";
 }
 
 interface PendingRpc {
@@ -43,6 +49,8 @@ class StdioMcpClient {
   private buffer = "";
   private readonly pending = new Map<number, PendingRpc>();
   private initialized = false;
+  sandboxed = false;
+  sandboxBackend: "seatbelt" | "bwrap" | "none" = "none";
   tools: McpToolSchema[] = [];
 
   constructor(
@@ -59,7 +67,19 @@ class StdioMcpClient {
   async connect(timeoutMs = 10_000): Promise<void> {
     if (this.connected) return;
     const isWin = process.platform === "win32";
-    this.proc = spawn(this.config.command, this.config.args ?? [], {
+    const trustLevel: WorkspaceTrustLevel = this.config.trustLevel ?? "untrusted";
+    const wrapped = wrapSandboxedCommand(this.config.command, this.config.args ?? [], {
+      workspaceRoot: this.cwd || process.cwd(),
+      allowNetwork: this.config.allowNetwork ?? false,
+    });
+    if ((trustLevel === "untrusted" || trustLevel === "restricted") && !wrapped.sandboxed) {
+      throw new Error(
+        `Refusing to start MCP server '${this.name}': OS sandbox unavailable on platform '${process.platform}' for '${trustLevel}' trust level.`,
+      );
+    }
+    this.sandboxed = wrapped.sandboxed;
+    this.sandboxBackend = wrapped.backend;
+    this.proc = spawn(wrapped.command, wrapped.args, {
       cwd: this.cwd || undefined,
       detached: !isWin,
       stdio: ["pipe", "pipe", "pipe"],
@@ -256,6 +276,8 @@ function configFingerprint(cfg: McpServerConfig, cwd: string): string {
     command: cfg.command,
     args: cfg.args ?? [],
     env: cfg.env ?? {},
+    allowNetwork: Boolean(cfg.allowNetwork),
+    trustLevel: cfg.trustLevel ?? "untrusted",
     cwd,
   });
 }
@@ -326,6 +348,8 @@ export class McpHost {
       cwd: c.cwd,
       envKeys: Object.keys(c.config.env ?? {}),
       tools: c.tools,
+      sandboxed: c.sandboxed,
+      sandboxBackend: c.sandboxBackend,
     };
   }
 
@@ -353,6 +377,8 @@ export class McpHost {
       cwd: c.cwd,
       envKeys: Object.keys(c.config.env ?? {}),
       tools: c.tools,
+      sandboxed: c.sandboxed,
+      sandboxBackend: c.sandboxBackend,
     }));
   }
 
