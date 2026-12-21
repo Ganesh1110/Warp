@@ -613,6 +613,7 @@
                 <div class="list-item-main">
                   <div class="list-item-title mono">${escapeHtml(e.path)}</div>
                 </div>
+                <button type="button" class="btn-secondary-sm" data-git-revert-path="${escapeHtml(e.path)}" title="Revert file changes" style="padding:2px 6px; font-size:11px; flex-shrink:0;">Revert</button>
               </div>
             `,
                 )
@@ -620,6 +621,21 @@
         }
       `;
       $("sbGitRefreshBtn")?.addEventListener("click", refreshProjectContext);
+      body.querySelectorAll("[data-git-revert-path]").forEach((btn) => {
+        btn.addEventListener("click", async (event) => {
+          event.stopPropagation();
+          const relPath = btn.dataset.gitRevertPath;
+          if (!relPath || !state.activeProject) return;
+          if (!window.confirm(`Revert all uncommitted changes to ${relPath}?`)) return;
+          try {
+            await rpc.call("project.revertFile", { projectId: state.activeProject.id, path: relPath });
+            toast(`Reverted ${relPath}`, "ok");
+            await refreshProjectContext();
+          } catch (err) {
+            toast(`Failed to revert ${relPath}: ${err.message}`, "error");
+          }
+        });
+      });
       body.querySelectorAll("[data-git-diff-path]").forEach((el) => {
         el.addEventListener("click", async () => {
           try {
@@ -1762,6 +1778,9 @@
       state.taskStatus = res.session.status || "idle";
       state.streamingAssistantId = null;
       state.toolCalls.clear();
+      state.agentSteps = Array.isArray(res.plan?.todos)
+        ? res.plan.todos.map((t) => ({ title: t.description, status: t.status }))
+        : [];
 
       const msgItems = (res.messages || [])
         .filter((m) => m.role !== "system" && m.role !== "tool")
