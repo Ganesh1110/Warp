@@ -12,9 +12,15 @@ const execFileAsync = promisify(execFile);
 export type SubagentWorkspaceMode = "inherit" | "branch";
 export type SubagentStatus = "running" | "completed" | "failed" | "killed";
 
+export const DEFAULT_MAX_SUBAGENT_DEPTH = 1;
+export const DEFAULT_SUBAGENT_MAX_DURATION_MS = 5 * 60 * 1000;
+export const DEFAULT_SUBAGENT_MAX_TOKEN_BUDGET = 100_000;
+
 export interface SubagentRecord {
   id: string;
   parentSessionId: string;
+  parentSubagentId?: string;
+  depth: number;
   role: string;
   task: string;
   workspaceMode: SubagentWorkspaceMode;
@@ -30,6 +36,11 @@ export interface SubagentRecord {
 
 export interface LaunchSubagentInput {
   parentSessionId: string;
+  parentSubagentId?: string;
+  depth?: number;
+  maxDepth?: number;
+  maxDurationMs?: number;
+  maxTokenBudget?: number;
   parentWorkspacePath: string;
   parentWorkspaceId: string;
   parentPolicyMode?: "review" | "auto" | "turbo";
@@ -79,6 +90,11 @@ export class SubagentManager {
   private readonly killing = new Map<string, Promise<boolean>>();
 
   async launch(input: LaunchSubagentInput): Promise<SubagentRecord> {
+    const depth = input.depth ?? 0;
+    const maxDepth = input.maxDepth ?? DEFAULT_MAX_SUBAGENT_DEPTH;
+    if (depth > maxDepth) {
+      throw new Error(`Maximum subagent delegation depth exceeded (${depth} > ${maxDepth}).`);
+    }
     const id = randomUUID();
     let workspacePath = input.parentWorkspacePath;
     let branchName: string | undefined;
@@ -93,6 +109,8 @@ export class SubagentManager {
     const record: SubagentRecord = {
       id,
       parentSessionId: input.parentSessionId,
+      parentSubagentId: input.parentSubagentId,
+      depth,
       role: input.role,
       task: input.task,
       workspaceMode: input.workspaceMode,
@@ -150,6 +168,11 @@ export class SubagentManager {
       ];
 
       const maxSteps = input.maxSteps ?? 8;
+      const maxDurationMs = input.maxDurationMs ?? DEFAULT_SUBAGENT_MAX_DURATION_MS;
+      const maxTokenBudget = input.maxTokenBudget ?? DEFAULT_SUBAGENT_MAX_TOKEN_BUDGET;
+      const deadlineAt = Date.now() + maxDurationMs;
+      const allowedToolNames = new Set(input.tools.map((t) => t.function.name));
+      let tokensUsed = 0;
       let summary = "";
       for (let i = 0; i < maxSteps; i += 1) {
         if (record.abort.signal.aborted) {
@@ -157,18 +180,42 @@ export class SubagentManager {
           record.finishedAt = Date.now();
           return;
         }
+        if (Date.now() > deadlineAt) {
+          throw new Error(`Subagent execution duration budget exceeded (${maxDurationMs}ms).`);
+        }
+        if (tokensUsed >= maxTokenBudget) {
+          throw new Error(`Subagent token budget exceeded (${tokensUsed}/${maxTokenBudget}).`);
+        }
         const resp = await input.provider.chat(messages, {
           model: input.model,
           tools: input.tools,
           maxOutputTokens: 4096,
           signal: record.abort.signal,
         });
+        tokensUsed +=
+          resp.usage?.totalTokens ??
+          (resp.usage ? (resp.usage.promptTokens ?? 0) + (resp.usage.completionTokens ?? 0) : Math.ceil((resp.content.length + 16) / 4));
         if (!resp.toolCalls.length) {
           summary = resp.content || "Subtask completed.";
           break;
         }
         messages.push({ role: "assistant", content: resp.content, toolCalls: resp.toolCalls });
         for (const sc of resp.toolCalls) {
+          if (record.abort.signal.aborted) break;
+          if (allowedToolNames.size > 0 && !allowedToolNames.has(sc.name)) {
+            messages.push({
+              role: "tool",
+              content: JSON.stringify({
+                callId: sc.id,
+                tool: sc.name,
+                status: "denied",
+                error: `Tool '${sc.name}' is not in this subagent's allowlist.`,
+              }),
+              toolCallId: sc.id,
+              name: sc.name,
+            });
+            continue;
+          }
           let sArgs: Record<string, unknown> = {};
           try {
             sArgs = JSON.parse(sc.arguments || "{}") as Record<string, unknown>;
@@ -251,6 +298,14 @@ export class SubagentManager {
       s.abort.abort();
       s.status = "killed";
       s.finishedAt = s.finishedAt ?? Date.now();
+
+      // Recursively cancel any child subagents before tearing down parent worktree.
+      const children = [...this.subagents.values()].filter(
+        (c) => c.parentSubagentId === subagentId && c.status === "running",
+      );
+      for (const child of children) {
+        await this.kill(child.id, options);
+      }
 
       const timeoutMs = options.shutdownTimeoutMs ?? 3000;
       const rt = this.runtimes.get(subagentId);

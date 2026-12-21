@@ -1144,9 +1144,13 @@ export class AgentLoop {
       }
       this.deps.emit({ event: "agent.tool.started", sessionId: session.id, callId: call.id, tool: "invoke_subagent", arguments: args });
       try {
-        const tools = workspaceMode === "branch" ? toolsForMode("build") : toolsForMode("plan").filter((t) => t.function.name !== "delegate_task" && t.function.name !== "invoke_subagent");
+        const tools = (workspaceMode === "branch" ? toolsForMode("build") : toolsForMode("plan")).filter(
+          (t) => t.function.name !== "delegate_task" && t.function.name !== "invoke_subagent",
+        );
         const rec = await this.subagents.launch({
           parentSessionId: session.id,
+          depth: 1,
+          maxDepth: 1,
           parentWorkspacePath: session.workspace.path,
           parentWorkspaceId: session.workspace.id,
           parentPolicyMode: session.policyMode,
