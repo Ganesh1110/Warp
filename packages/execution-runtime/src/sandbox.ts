@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 
 export interface SandboxOptions {
@@ -16,12 +16,20 @@ export interface SandboxedCommand {
 }
 
 function buildSeatbeltProfile(workspaceRoot: string, allowNetwork: boolean): string {
-  const root = resolve(workspaceRoot).replace(/"/g, '\\"');
+  const absRoot = resolve(workspaceRoot);
+  let realRoot = absRoot;
+  try {
+    realRoot = realpathSync(absRoot);
+  } catch {
+    // Use resolved path when directory does not exist yet
+  }
+  const esc = (p: string) => p.replace(/"/g, '\\"');
+  const writableRoots = Array.from(new Set([absRoot, realRoot, "/tmp", "/private/tmp", "/dev"]));
   const lines = [
     "(version 1)",
     "(allow default)",
     '(deny file-write* (subpath "/"))',
-    `(allow file-write* (subpath "${root}") (subpath "/tmp") (subpath "/private/tmp") (subpath "/dev"))`,
+    `(allow file-write* ${writableRoots.map((p) => `(subpath "${esc(p)}")`).join(" ")})`,
   ];
   if (!allowNetwork) {
     lines.push("(deny network*)");

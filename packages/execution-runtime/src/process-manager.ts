@@ -119,6 +119,12 @@ export class ProcessManager {
           record.terminationReason = `Exceeded timeout of ${context.timeoutMs}ms`;
           record.finishedAt = Date.now();
           handle.kill("SIGTERM");
+          if (!internal.exited && !internal.killTimer) {
+            internal.killTimer = setTimeout(() => {
+              if (!internal.exited) handle.kill("SIGKILL");
+            }, 500);
+            internal.killTimer.unref?.();
+          }
         }
       }, context.timeoutMs);
       internal.timer.unref?.();

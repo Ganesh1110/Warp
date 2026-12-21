@@ -122,12 +122,28 @@ export class DaemonServer {
     return { port: this.port, host: this.host, token: this.token };
   }
 
-  async stop(): Promise<void> {
+  async stop(): Promise<{ cleanupErrors: string[] }> {
+    const cleanupErrors: string[] = [];
+    try {
+      const agentErrors = await this.agents.cancelAll({ shutdownTimeoutMs: 3000 });
+      cleanupErrors.push(...agentErrors);
+    } catch (err) {
+      cleanupErrors.push(`agents: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    try {
+      await this.userProcesses.stopAll({ timeoutMs: 3000 });
+    } catch (err) {
+      cleanupErrors.push(`userProcesses: ${err instanceof Error ? err.message : String(err)}`);
+    }
     this.mcp.closeAll();
     for (const ws of this.clients) ws.close();
     await new Promise<void>((resolvePromise) => this.wss.close(() => resolvePromise()));
     await new Promise<void>((resolvePromise) => this.http.close(() => resolvePromise()));
     this.db.close();
+    for (const err of cleanupErrors) {
+      this.log(`shutdown cleanup warning: ${err}`);
+    }
+    return { cleanupErrors };
   }
 
   private saveLocalSecret(keyName: string, value: string): void {

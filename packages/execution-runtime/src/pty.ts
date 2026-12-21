@@ -165,15 +165,19 @@ export class ChildProcessSpawner implements PtySpawner {
     const killProcessTree = (signal: NodeJS.Signals = "SIGTERM"): void => {
       if (!child.pid) return;
       if (isWin) {
-        if (signal === "SIGKILL") {
-          execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], () => {});
-        } else {
-          try {
-            child.kill(signal);
-          } catch {
-            // Already exited
+        const taskkillArgs =
+          signal === "SIGKILL"
+            ? ["/pid", String(child.pid), "/T", "/F"]
+            : ["/pid", String(child.pid), "/T"];
+        execFile("taskkill", taskkillArgs, (err) => {
+          if (err) {
+            try {
+              child.kill(signal);
+            } catch {
+              // Already exited
+            }
           }
-        }
+        });
         return;
       }
       try {

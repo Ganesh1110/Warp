@@ -68,6 +68,8 @@ class StdioMcpClient {
 
     this.proc.stdout.setEncoding("utf8");
     this.proc.stdout.on("data", (chunk: string) => this.onData(chunk));
+    // Always drain stderr so noisy MCP servers cannot block on a full OS pipe buffer.
+    this.proc.stderr.resume();
     this.proc.on("exit", () => {
       this.initialized = false;
       for (const [, p] of this.pending) {
@@ -168,7 +170,17 @@ class StdioMcpClient {
   }
 
   private onData(chunk: string): void {
+    const MAX_MCP_BUFFER_BYTES = 4 * 1024 * 1024;
     this.buffer += chunk;
+    if (this.buffer.length > MAX_MCP_BUFFER_BYTES) {
+      this.buffer = "";
+      for (const [, p] of this.pending) {
+        clearTimeout(p.timer);
+        p.reject(new Error(`MCP server '${this.name}' exceeded maximum response buffer size (${MAX_MCP_BUFFER_BYTES} bytes)`));
+      }
+      this.pending.clear();
+      return;
+    }
     let idx = this.buffer.indexOf("\n");
     while (idx !== -1) {
       const line = this.buffer.slice(0, idx).trim();

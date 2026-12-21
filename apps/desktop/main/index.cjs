@@ -125,12 +125,23 @@ async function startBundledDaemon() {
 
 function stopBundledDaemon() {
   if (!daemonProcess) return;
+  const proc = daemonProcess;
+  daemonProcess = null;
   try {
-    daemonProcess.kill("SIGTERM");
+    proc.kill("SIGTERM");
+    const forceTimer = setTimeout(() => {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          // Already exited
+        }
+      }
+    }, 2000);
+    forceTimer.unref?.();
   } catch {
     // Ignore kill errors on shutdown
   }
-  daemonProcess = null;
 }
 
 async function performUninstall(keepData) {

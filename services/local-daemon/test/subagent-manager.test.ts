@@ -217,11 +217,10 @@ describe("SubagentManager worktree isolation", () => {
     execFileSync("git", ["add", "."], { cwd: repo });
     execFileSync("git", ["commit", "-m", "init"], { cwd: repo });
 
-    const pidFile = join(repo, "subproc.pid");
     const subScript = join(repo, "subproc.mjs");
     writeFileSync(
       subScript,
-      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid), "utf8");\nsetInterval(() => {}, 1000);\n`,
+      `import { writeFileSync } from "node:fs";\nwriteFileSync("subproc.pid", String(process.pid), "utf8");\nsetInterval(() => {}, 1000);\n`,
       "utf8",
     );
     execFileSync("git", ["add", "."], { cwd: repo });
@@ -278,7 +277,8 @@ describe("SubagentManager worktree isolation", () => {
       emit: () => {},
     });
 
-    // Wait for the subagent's terminal process to write its PID
+    // Wait for the subagent's terminal process to write its PID inside its isolated worktree
+    const pidFile = join(rec.workspacePath, "subproc.pid");
     let childPid = 0;
     for (let i = 0; i < 40; i++) {
       try {
@@ -312,11 +312,10 @@ describe("SubagentManager worktree isolation", () => {
     execFileSync("git", ["add", "."], { cwd: repo });
     execFileSync("git", ["commit", "-m", "init"], { cwd: repo });
 
-    const pidFile = join(repo, "stubborn.pid");
     const subScript = join(repo, "stubborn.mjs");
     writeFileSync(
       subScript,
-      `import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid), "utf8");\nsetInterval(() => {}, 1000);\n`,
+      `import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});\nwriteFileSync("stubborn.pid", String(process.pid), "utf8");\nsetInterval(() => {}, 1000);\n`,
       "utf8",
     );
     execFileSync("git", ["add", "."], { cwd: repo });
@@ -371,6 +370,7 @@ describe("SubagentManager worktree isolation", () => {
       emit: () => {},
     });
 
+    const pidFile = join(rec.workspacePath, "stubborn.pid");
     let childPid = 0;
     for (let i = 0; i < 40; i++) {
       try {
