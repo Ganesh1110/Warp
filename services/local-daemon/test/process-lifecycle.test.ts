@@ -18,7 +18,7 @@ const tempDirs: string[] = [];
 afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -65,14 +65,23 @@ describe("P0-4: Process lifecycle & graceful shutdown", () => {
     const proj = (await daemon.dispatch({ method: "project.open", params: { path: ws } })) as {
       project: { id: string };
     };
-    await daemon.dispatch({
-      method: "terminal.exec",
-      params: {
-        projectId: proj.project.id,
-        command: `${JSON.stringify(process.execPath)} -e "setInterval(()=>{}, 1000)"`,
-        trustLevel: process.platform === "win32" ? "trusted" : "untrusted",
-      },
-    });
+    if (process.platform === "win32") {
+      // Windows has no OS sandbox backend so untrusted terminal.exec fails closed;
+      // start a managed userProcess directly to verify DaemonServer.stop() cleanup.
+      const userProcesses = (daemon as unknown as { userProcesses: ProcessManager }).userProcesses;
+      userProcesses.start(
+        { command: process.execPath, args: ["-e", "setInterval(()=>{}, 1000)"], cwd: ws },
+        { sessionId: "s-stop", workspaceId: proj.project.id },
+      );
+    } else {
+      await daemon.dispatch({
+        method: "terminal.exec",
+        params: {
+          projectId: proj.project.id,
+          command: `${JSON.stringify(process.execPath)} -e "setInterval(()=>{}, 1000)"`,
+        },
+      });
+    }
 
     const res = await daemon.stop();
     expect(res.cleanupErrors).toEqual([]);
